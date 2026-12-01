@@ -202,8 +202,8 @@ export default function FinancesPage() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-zinc-800 pb-24">
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-zinc-800 safe-page">
+      <main className="w-full max-w-6xl mx-auto safe-main">
         {/* Header con Navegación al Inventario */}
         <header className="mb-8 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

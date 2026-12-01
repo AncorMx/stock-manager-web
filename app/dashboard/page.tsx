@@ -525,8 +525,8 @@ export default function DashboardPage() {
   const activeStock = activeProduct ? getProductStock(activeProduct.id) : 0;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans pb-28 selection:bg-zinc-800">
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans safe-page safe-page-fab selection:bg-zinc-800">
+      <main className="w-full max-w-6xl mx-auto safe-main">
         {/* Header */}
         <header className="mb-6 sm:mb-8 space-y-4">
           <div className="flex items-center justify-between gap-3">
@@ -793,7 +793,7 @@ export default function DashboardPage() {
           setIsNewProductModalOpen(true);
         }}
         aria-label="Añadir nuevo producto"
-        className="fixed bottom-6 right-6 w-14 h-14 rounded-full bg-zinc-100 text-zinc-900 flex items-center justify-center shadow-2xl hover:bg-white hover:scale-105 active:scale-95 transition-transform z-40"
+        className="fixed safe-fab w-14 h-14 rounded-full bg-zinc-100 text-zinc-900 flex items-center justify-center shadow-2xl hover:bg-white hover:scale-105 active:scale-95 transition-transform z-40"
       >
         <svg className="w-6 h-6 stroke-current" fill="none" strokeWidth="2.5" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -804,13 +804,13 @@ export default function DashboardPage() {
       {/* 1. MODAL DE TRANSACCIÓN REFINADO (Más espacioso y táctil)     */}
       {/* ============================================================ */}
       {isModalOpen && activeProduct && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center safe-sheet-overlay">
           <div
             className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity"
             onClick={handleCloseModal}
           />
 
-          <div className="relative w-full max-w-lg bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl p-7 sm:p-9 shadow-2xl z-10 animate-in slide-in-from-bottom sm:zoom-in-95 duration-200">
+          <div className="relative w-full max-w-lg bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl p-7 sm:p-9 safe-sheet shadow-2xl z-10 animate-in slide-in-from-bottom sm:zoom-in-95 duration-200">
             {/* Tirador móvil */}
             <div className="w-12 h-1.5 bg-zinc-700/60 rounded-full mx-auto mb-5 sm:hidden" />
 
@@ -943,13 +943,13 @@ export default function DashboardPage() {
       {/* 2. MODAL DE DETALLES DEL PERFUME REFINADO (Espacioso + CRUD) */}
       {/* ============================================================ */}
       {selectedProductDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center safe-overlay">
           <div
             className="fixed inset-0 bg-black/80 backdrop-blur-md transition-opacity"
             onClick={() => !isUploadingImage && !isDeleting && setSelectedProductDetail(null)}
           />
 
-          <div className="relative w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-3xl p-7 sm:p-9 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] overflow-y-auto">
+          <div className="relative w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-3xl p-7 sm:p-9 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200 safe-modal overflow-y-auto">
             {/* Header del Modal */}
             <div className="flex items-center justify-between mb-5">
               <span className="text-xs font-semibold px-3 py-1 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60 uppercase tracking-wider">
@@ -1205,7 +1205,7 @@ export default function DashboardPage() {
       {/* 3. MODAL CENTRADO: NUEVO PRODUCTO (FAB)                      */}
       {/* ============================================================ */}
       {isNewProductModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center safe-overlay">
           <div
             className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity"
             onClick={() => !isSubmitting && setIsNewProductModalOpen(false)}
@@ -1358,7 +1358,7 @@ export default function DashboardPage() {
       {/* 4. MODAL: NUEVA UBICACIÓN                                    */}
       {/* ============================================================ */}
       {isLocationModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center safe-overlay">
           <div
             className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity"
             onClick={() => !isCreatingLocation && setIsLocationModalOpen(false)}

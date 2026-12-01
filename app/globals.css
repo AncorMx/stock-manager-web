@@ -12,3 +12,62 @@ body {
   color: #f4f4f5;
   /* zinc-100 */
 }
+
+/* Márgenes seguros del iPhone (hora, notch e indicador de inicio) */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+}
+
+/* Evita que el contenido se vea bajo la hora al hacer scroll */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: var(--sat);
+  background-color: #09090b;
+  z-index: 30;
+}
+
+.safe-page {
+  padding-bottom: calc(6rem + var(--sab));
+}
+
+.safe-page-fab {
+  padding-bottom: calc(7rem + var(--sab));
+}
+
+.safe-main {
+  padding: calc(1.5rem + var(--sat)) max(1rem, var(--sar)) 0 max(1rem, var(--sal));
+}
+
+.safe-overlay {
+  padding: calc(1rem + var(--sat)) calc(1rem + var(--sar)) calc(1rem + var(--sab)) calc(1rem + var(--sal));
+}
+
+.safe-modal {
+  max-height: min(92vh, calc(100vh - 2rem - var(--sat) - var(--sab)));
+}
+
+.safe-fab {
+  right: calc(1.5rem + var(--sar));
+  bottom: calc(1.5rem + var(--sab));
+}
+
+@media (max-width: 639.98px) {
+  .safe-sheet {
+    padding-bottom: calc(1.75rem + var(--sab));
+  }
+}
+
+@media (min-width: 640px) {
+  .safe-main {
+    padding: calc(2.5rem + var(--sat)) max(1.5rem, var(--sar)) 0 max(1.5rem, var(--sal));
+  }
+
+  .safe-sheet-overlay {
+    padding: calc(1rem + var(--sat)) calc(1rem + var(--sar)) calc(1rem + var(--sab)) calc(1rem + var(--sal));
+  }
+}

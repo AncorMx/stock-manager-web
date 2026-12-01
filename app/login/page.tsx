@@ -60,7 +60,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-center items-center p-4 selection:bg-zinc-800">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-center items-center safe-overlay selection:bg-zinc-800">
       <div className="w-full max-w-md">
         {/* Brand Header */}
         <div className="text-center mb-8">
