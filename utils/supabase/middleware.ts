@@ -24,8 +24,8 @@ function redirectWithCookies(request: NextRequest, pathname: string, source: Nex
 
 export async function updateSession(request: NextRequest) {
   // Si se desactiva explícitamente la autenticación para desarrollo local
-  // (¡nunca pongas esta variable en Vercel!)
-  if (process.env.NEXT_PUBLIC_DISABLE_AUTH === 'true') {
+  // (en producción esta variable se ignora)
+  if (process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_DISABLE_AUTH === 'true') {
     return NextResponse.next();
   }
 

@@ -8,7 +8,6 @@ const supabase = createClient();
 
 export default function LoginPage() {
   const router = useRouter();
-  const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -20,34 +19,15 @@ export default function LoginPage() {
     setMessage(null);
 
     try {
-      if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-        });
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
 
-        if (error) throw error;
+      if (error) throw error;
 
-        if (data.session) {
-          router.push('/dashboard');
-        } else {
-          setMessage({
-            text: '¡Cuenta creada! Revisa tu correo o inicia sesión directamente.',
-            type: 'success',
-          });
-          setIsSignUp(false);
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-
-        if (error) throw error;
-
-        router.push('/dashboard');
-        router.refresh();
-      }
+      router.push('/dashboard');
+      router.refresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error en la autenticación';
       setMessage({
@@ -82,7 +62,7 @@ export default function LoginPage() {
             Control de Inventario
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            {isSignUp ? 'Crea tu cuenta de administrador' : 'Inicia sesión para acceder al panel'}
+            Inicia sesión para acceder al panel
           </p>
         </div>
 
@@ -136,31 +116,10 @@ export default function LoginPage() {
               disabled={isLoading}
               className="w-full py-3.5 mt-2 rounded-xl bg-zinc-100 text-zinc-950 font-semibold text-sm hover:bg-white active:scale-[0.98] transition-all shadow-md disabled:opacity-50"
             >
-              {isLoading
-                ? 'Procesando...'
-                : isSignUp
-                ? 'Crear Cuenta'
-                : 'Ingresar al Inventario'}
+              {isLoading ? 'Procesando...' : 'Ingresar al Inventario'}
             </button>
           </form>
 
-          {/* Toggle Tab */}
-          <div className="mt-6 pt-5 border-t border-zinc-800/80 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setIsSignUp(!isSignUp);
-                setMessage(null);
-              }}
-              className="text-xs text-zinc-400 hover:text-zinc-200 transition font-medium"
-            >
-              {isSignUp ? (
-                <>¿Ya tienes cuenta? <span className="text-zinc-100 underline underline-offset-4">Inicia sesión</span></>
-              ) : (
-                <>¿No tienes cuenta? <span className="text-zinc-100 underline underline-offset-4">Regístrate como admin</span></>
-              )}
-            </button>
-          </div>
         </div>
 
         {/* Footer info */}

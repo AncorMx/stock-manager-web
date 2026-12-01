@@ -339,7 +339,7 @@ export default function DashboardPage() {
       console.error('Error al subir imagen:', err);
       const msg = err instanceof Error ? err.message : 'Error al subir la imagen';
       alert(
-        `No se pudo subir la foto: ${msg}\n\n(Asegúrate de haber habilitado la política pública en storage.objects para el bucket 'product-images').`
+        `No se pudo subir la foto: ${msg}`
       );
     } finally {
       setIsUploadingImage(false);

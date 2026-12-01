@@ -17,7 +17,7 @@ Sistema moderno de gestión de inventario, catálogo y finanzas con método cont
   - Historial detallado de ventas con desglose de ingreso, costo FIFO y ganancia individual.
 - **Autenticación y Seguridad**:
   - Rutas protegidas mediante Middleware de Next.js y `@supabase/ssr`.
-  - Pantalla de login y registro de administrador.
+  - Registro público cerrado y acceso a los datos limitado por RLS (`supabase/security.sql`).
 
 ## Tecnologías Utilizadas
 
