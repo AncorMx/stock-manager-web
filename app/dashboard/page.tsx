@@ -11,6 +11,7 @@ import AccountDrawer, { type ViewMode } from './AccountDrawer';
 const supabase = createClient();
 
 const VIEW_MODE_KEY = 'inventory-view-mode';
+const LOCATION_KEY = 'inventory-location';
 
 // Interfaces de la base de datos
 interface Location {
@@ -115,6 +116,16 @@ export default function DashboardPage() {
     }
   };
 
+  // Cambia de ubicación y la recuerda en este dispositivo
+  const selectLocation = (id: string) => {
+    setSelectedLocationId(id);
+    try {
+      localStorage.setItem(LOCATION_KEY, id);
+    } catch {
+      // Sin almacenamiento, la ubicación cambia pero no se recuerda
+    }
+  };
+
   const handleSignedOut = () => {
     router.push('/login');
     router.refresh();
@@ -172,8 +183,16 @@ export default function DashboardPage() {
 
       if (data && data.length > 0) {
         setLocations(data);
-        setSelectedLocationId(data[0].id);
-        setNewProductLocationId(data[0].id);
+        // Volver a la última ubicación usada, si todavía existe
+        let saved: string | null = null;
+        try {
+          saved = localStorage.getItem(LOCATION_KEY);
+        } catch {
+          // Almacenamiento no disponible: se usa la primera
+        }
+        const initial = data.find((loc) => String(loc.id) === saved) ?? data[0];
+        setSelectedLocationId(initial.id);
+        setNewProductLocationId(initial.id);
       } else {
         setLocations([]);
         setIsLoading(false);
@@ -434,7 +453,7 @@ export default function DashboardPage() {
 
       if (data) {
         setLocations((prev) => [...prev, data]);
-        setSelectedLocationId(data.id);
+        selectLocation(data.id);
         setNewProductLocationId(data.id);
       } else {
         await fetchLocations();
@@ -611,7 +630,7 @@ export default function DashboardPage() {
             <div className="relative flex-1 min-w-0">
               <select
                 value={selectedLocationId}
-                onChange={(e) => setSelectedLocationId(e.target.value)}
+                onChange={(e) => selectLocation(e.target.value)}
                 disabled={locations.length === 0}
                 className="w-full appearance-none bg-zinc-900 border border-zinc-800 text-zinc-200 text-sm font-medium rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition cursor-pointer shadow-sm disabled:opacity-50"
               >
