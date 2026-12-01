@@ -1,59 +1,76 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+const PROTECTED_PREFIXES = ['/dashboard', '/finances'];
+
+function isProtected(pathname: string) {
+  return pathname === '/' || PROTECTED_PREFIXES.some((p) => pathname.startsWith(p));
+}
+
+function redirectTo(request: NextRequest, pathname: string) {
+  const url = request.nextUrl.clone();
+  url.pathname = pathname;
+  url.search = '';
+  return NextResponse.redirect(url);
+}
+
 export async function updateSession(request: NextRequest) {
   // Si se desactiva explícitamente la autenticación para desarrollo local
+  // (¡nunca pongas esta variable en Vercel!)
   if (process.env.NEXT_PUBLIC_DISABLE_AUTH === 'true') {
     return NextResponse.next();
   }
 
-  let response = NextResponse.next({
-    request: {
-      headers: request.headers,
-    },
-  });
+  const pathname = request.nextUrl.pathname;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
+  // Sin configuración no podemos validar la sesión: en lugar de tirar el
+  // sitio con un 500, mandamos las rutas protegidas a /login y lo registramos.
+  if (!supabaseUrl || !supabaseKey) {
+    console.error(
+      '[middleware] Faltan NEXT_PUBLIC_SUPABASE_URL o NEXT_PUBLIC_SUPABASE_ANON_KEY. ' +
+        'Configúralas en Vercel → Settings → Environment Variables (Production) y vuelve a desplegar.'
+    );
+    return isProtected(pathname) ? redirectTo(request, '/login') : NextResponse.next();
+  }
+
+  let response = NextResponse.next({ request });
+
+  try {
+    const supabase = createServerClient(supabaseUrl, supabaseKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({
-            request,
-          });
+          response = NextResponse.next({ request });
           cookiesToSet.forEach(({ name, value, options }) =>
             response.cookies.set(name, value, options)
           );
         },
       },
+    });
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    // Si no hay usuario autenticado y se intenta acceder a rutas protegidas
+    if (!user && isProtected(pathname)) {
+      return redirectTo(request, '/login');
     }
-  );
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    // Si ya hay usuario y está en /login (o en la raíz), enviarlo al dashboard
+    if (user && (pathname.startsWith('/login') || pathname === '/')) {
+      return redirectTo(request, '/dashboard');
+    }
 
-  const pathname = request.nextUrl.pathname;
-  const isLoginPage = pathname.startsWith('/login');
-
-  // Si no hay usuario autenticado y se intenta acceder a rutas protegidas
-  if (!user && (pathname.startsWith('/dashboard') || pathname.startsWith('/finances') || pathname === '/')) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/login';
-    return NextResponse.redirect(url);
+    return response;
+  } catch (error) {
+    // Cualquier fallo (URL inválida, red, etc.) no debe tumbar el sitio.
+    console.error('[middleware] Error validando la sesión de Supabase:', error);
+    return isProtected(pathname) ? redirectTo(request, '/login') : NextResponse.next();
   }
-
-  // Si ya hay usuario y está en /login, enviarlo al dashboard
-  if (user && isLoginPage) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/dashboard';
-    return NextResponse.redirect(url);
-  }
-
-  return response;
 }
