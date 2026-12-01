@@ -3,10 +3,14 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import type { User } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/client';
+import AccountDrawer, { type ViewMode } from './AccountDrawer';
 
 // Instanciación única del cliente Supabase
 const supabase = createClient();
+
+const VIEW_MODE_KEY = 'inventory-view-mode';
 
 // Interfaces de la base de datos
 interface Location {
@@ -42,7 +46,9 @@ export default function DashboardPage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [isAccountOpen, setIsAccountOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
 
   // Modal Bottom Sheet: Movimientos (+ / - Vender)
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -87,17 +93,37 @@ export default function DashboardPage() {
   // Verificar usuario autenticado
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
-      if (data?.user?.email) {
-        setUserEmail(data.user.email);
-      }
+      setUser(data?.user ?? null);
     });
   }, []);
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
+  // Recuperar la vista elegida en este dispositivo
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(VIEW_MODE_KEY) === 'grid') setViewMode('grid');
+    } catch {
+      // Almacenamiento no disponible: se usa la lista
+    }
+  }, []);
+
+  const changeViewMode = (mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, mode);
+    } catch {
+      // La vista cambia igualmente, solo que no se recuerda
+    }
+  };
+
+  const handleSignedOut = () => {
     router.push('/login');
     router.refresh();
   };
+
+  const isGrid = viewMode === 'grid';
+  const productsLayout = isGrid
+    ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
+    : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
 
   // Consulta de inventario y productos para la ubicación seleccionada
   const fetchInventoryAndProducts = async (locationId: string) => {
@@ -534,11 +560,6 @@ export default function DashboardPage() {
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-100">
                 Inventario
               </h1>
-              {userEmail && (
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Sesión activa: <span className="text-zinc-300 font-medium">{userEmail}</span>
-                </p>
-              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -566,29 +587,28 @@ export default function DashboardPage() {
                 Finanzas
               </Link>
 
-              {userEmail && (
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  title="Cerrar sesión"
-                  className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-rose-400 hover:border-zinc-700 transition-all"
-                >
-                  <svg className="w-4 h-4 stroke-current" fill="none" viewBox="0 0 24 24">
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"
-                    />
-                  </svg>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setIsAccountOpen(true)}
+                aria-label="Abrir mi cuenta"
+                title="Mi cuenta"
+                className="p-2.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition-all"
+              >
+                <svg className="w-5 h-5 stroke-current" fill="none" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM5 21a7 7 0 0114 0"
+                  />
+                </svg>
+              </button>
             </div>
           </div>
 
           {/* Selector de Ubicación y Botón de Nueva Ubicación */}
           <div className="flex items-center gap-2 max-w-sm">
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <select
                 value={selectedLocationId}
                 onChange={(e) => setSelectedLocationId(e.target.value)}
@@ -628,7 +648,24 @@ export default function DashboardPage() {
               <svg className="w-4 h-4 text-emerald-400 stroke-current" fill="none" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4.5v15m7.5-7.5h-15" />
               </svg>
-              <span>+ Nueva</span>
+              <span>Nueva</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => changeViewMode(isGrid ? 'list' : 'grid')}
+              aria-label={isGrid ? 'Cambiar a vista de lista' : 'Cambiar a vista de cuadrícula'}
+              title={isGrid ? 'Vista de lista' : 'Vista de cuadrícula'}
+              className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition active:scale-95 shadow-sm shrink-0"
+            >
+              <svg className="w-4 h-4 stroke-current" fill="none" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d={isGrid ? 'M4 6h16M4 12h16M4 18h16' : 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'}
+                />
+              </svg>
             </button>
           </div>
 
@@ -641,7 +678,7 @@ export default function DashboardPage() {
 
         {/* Grid de Productos */}
         {isLoading && products.length === 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className={productsLayout}>
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <div
                 key={n}
@@ -668,7 +705,7 @@ export default function DashboardPage() {
             <p className="text-xs text-zinc-500 mt-1">Presiona el botón (+) para registrar el primero.</p>
           </div>
         ) : (
-          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <section className={productsLayout}>
             {products.map((product) => {
               const stock = getProductStock(product.id);
               const isOutOfStock = stock === 0;
@@ -683,7 +720,7 @@ export default function DashboardPage() {
                     setEditBrand(product.description || '');
                     setIsConfirmingDelete(false);
                   }}
-                  className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group"
+                  className="min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group"
                 >
                   <div className="flex items-start justify-between gap-3">
                     {/* Renderizado de Foto Real o Placeholder con Silueta e Iniciales */}
@@ -744,7 +781,7 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="mt-4 mb-4">
-                    <h3 className="text-base font-semibold text-zinc-100 leading-snug">
+                    <h3 className={`font-semibold text-zinc-100 leading-snug break-words ${isGrid ? 'text-sm line-clamp-2' : 'text-base'}`}>
                       {product.name}
                     </h3>
                     <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
@@ -759,7 +796,7 @@ export default function DashboardPage() {
                         e.stopPropagation();
                         handleOpenTransaction(product, 'in');
                       }}
-                      className="flex items-center justify-center py-2 px-3 rounded-xl text-sm font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 active:scale-95 transition-all"
+                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 active:scale-95 transition-all`}
                     >
                       +
                     </button>
@@ -769,9 +806,9 @@ export default function DashboardPage() {
                         e.stopPropagation();
                         handleOpenTransaction(product, 'out');
                       }}
-                      className="flex items-center justify-center py-2 px-3 rounded-xl text-sm font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all"
+                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all`}
                     >
-                      − Vender
+                      {isGrid ? 'Vender' : '− Vender'}
                     </button>
                   </div>
                 </article>
@@ -780,6 +817,17 @@ export default function DashboardPage() {
           </section>
         )}
       </main>
+
+      {isAccountOpen && (
+        <AccountDrawer
+          user={user}
+          viewMode={viewMode}
+          onViewModeChange={changeViewMode}
+          onUserChange={setUser}
+          onClose={() => setIsAccountOpen(false)}
+          onSignedOut={handleSignedOut}
+        />
+      )}
 
       {/* FAB (+) */}
       <button

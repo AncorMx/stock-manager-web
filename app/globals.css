@@ -71,3 +71,39 @@ body::before {
     padding: calc(1rem + var(--sat)) calc(1rem + var(--sar)) calc(1rem + var(--sab)) calc(1rem + var(--sal));
   }
 }
+
+/* Barra lateral de la cuenta */
+.account-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(22rem, 88vw);
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: account-drawer-in 200ms ease-out;
+}
+
+.account-drawer::backdrop {
+  background: rgb(0 0 0 / 0.7);
+}
+
+.account-drawer-body {
+  padding: calc(1.25rem + var(--sat)) calc(1.25rem + var(--sar)) calc(1.25rem + var(--sab)) 1.25rem;
+}
+
+@keyframes account-drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-drawer {
+    animation: none;
+  }
+}
