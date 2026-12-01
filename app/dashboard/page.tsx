@@ -1,10 +1,21 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { User } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/client';
+import {
+  computeSales,
+  errorText,
+  formatMoney,
+  formatMonth,
+  loadMovements,
+  monthOf,
+  parseMoney,
+  summarize,
+  type MonthSummary,
+} from '@/lib/finance';
 import AccountDrawer, { type ViewMode } from './AccountDrawer';
 
 // Instanciación única del cliente Supabase
@@ -25,6 +36,8 @@ interface Product {
   description: string;
   created_at?: string;
   image_url?: string | null;
+  unit_cost?: number | null;
+  unit_price?: number | null;
 }
 
 interface InventoryItem {
@@ -49,6 +62,8 @@ export default function DashboardPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
+  const [monthSummary, setMonthSummary] = useState<MonthSummary | null>(null);
+  const [summaryFailed, setSummaryFailed] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
 
   // Modal Bottom Sheet: Movimientos (+ / - Vender)
@@ -57,12 +72,15 @@ export default function DashboardPage() {
   const [transactionType, setTransactionType] = useState<'in' | 'out'>('out');
   const [quantity, setQuantity] = useState<number>(1);
   const [transactionAmount, setTransactionAmount] = useState<string>('');
+  const [amountEdited, setAmountEdited] = useState(false);
 
   // Modal Centrado: Nuevo Producto (FAB)
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
   const [newProductName, setNewProductName] = useState('');
   const [newProductBrandDesc, setNewProductBrandDesc] = useState('');
   const [newProductLocationId, setNewProductLocationId] = useState('');
+  const [newProductCost, setNewProductCost] = useState('');
+  const [newProductPrice, setNewProductPrice] = useState('');
   const [newProductStock, setNewProductStock] = useState<number>(0);
   const [newProductFile, setNewProductFile] = useState<File | null>(null);
   const [newProductPreview, setNewProductPreview] = useState<string | null>(null);
@@ -75,6 +93,8 @@ export default function DashboardPage() {
   const [isEditingInfo, setIsEditingInfo] = useState<boolean>(false);
   const [editName, setEditName] = useState<string>('');
   const [editBrand, setEditBrand] = useState<string>('');
+  const [editCost, setEditCost] = useState('');
+  const [editPrice, setEditPrice] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
@@ -136,6 +156,22 @@ export default function DashboardPage() {
     ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
     : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
 
+  // Ganancia bruta del mes en curso
+  const refreshSummary = useCallback(async () => {
+    try {
+      const sales = computeSales(await loadMovements(supabase));
+      setMonthSummary(summarize(monthOf(new Date()), sales));
+      setSummaryFailed(false);
+    } catch (err: unknown) {
+      console.error('Error al calcular la ganancia:', err);
+      setSummaryFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSummary();
+  }, [refreshSummary]);
+
   // Consulta de inventario y productos para la ubicación seleccionada
   const fetchInventoryAndProducts = async (locationId: string) => {
     if (!locationId) return;
@@ -146,7 +182,8 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price')
+        .is('archived_at', null)
         .order('name', { ascending: true });
 
       if (prodsError) throw prodsError;
@@ -223,13 +260,28 @@ export default function DashboardPage() {
     return item ? item.quantity : 0;
   };
 
+  // Importe total sugerido según el precio o el costo por unidad
+  const suggestedAmount = (product: Product, type: 'in' | 'out', units: number): string => {
+    const unit = type === 'in' ? product.unit_cost : product.unit_price;
+    return unit === null || unit === undefined ? '' : String(Math.round(Number(unit) * units * 100) / 100);
+  };
+
   // Abrir Bottom Sheet
   const handleOpenTransaction = (product: Product, type: 'in' | 'out') => {
     setActiveProduct(product);
     setTransactionType(type);
     setQuantity(1);
-    setTransactionAmount('');
+    setAmountEdited(false);
+    setTransactionAmount(suggestedAmount(product, type, 1));
     setIsModalOpen(true);
+  };
+
+  // Al cambiar la cantidad se recalcula el total, salvo que se haya escrito a mano
+  const changeQuantity = (next: number) => {
+    setQuantity(next);
+    if (activeProduct && !amountEdited) {
+      setTransactionAmount(suggestedAmount(activeProduct, transactionType, next));
+    }
   };
 
   const handleCloseModal = () => {
@@ -238,77 +290,31 @@ export default function DashboardPage() {
     setTransactionAmount('');
   };
 
-  // Confirmar Transacción (Entrada o Venta)
+  // Confirmar Transacción (Entrada o Venta): stock e historial se guardan juntos
   const handleConfirmTransaction = async () => {
     if (!activeProduct || !selectedLocationId || quantity <= 0) return;
+    const total = parseMoney(transactionAmount);
+    if (total === null) {
+      alert(transactionType === 'in' ? 'Indica el costo total de compra.' : 'Indica el precio total de venta.');
+      return;
+    }
 
     try {
       setIsSubmitting(true);
-      const currentStock = getProductStock(activeProduct.id);
-      const delta = transactionType === 'in' ? quantity : -quantity;
-      const newStock = Math.max(0, currentStock + delta);
-
-      // 1. Actualizar o insertar en inventory
-      const existingInv = inventory.find(
-        (inv) => inv.product_id === activeProduct.id && inv.location_id === selectedLocationId
-      );
-
-      if (existingInv) {
-        const { error: invError } = await supabase
-          .from('inventory')
-          .update({ quantity: newStock })
-          .eq('id', existingInv.id);
-
-        if (invError) throw invError;
-
-        setInventory((prev) =>
-          prev.map((item) =>
-            item.id === existingInv.id ? { ...item, quantity: newStock } : item
-          )
-        );
-      } else {
-        const { data: newInvItem, error: invError } = await supabase
-          .from('inventory')
-          .insert({
-            product_id: activeProduct.id,
-            location_id: selectedLocationId,
-            quantity: newStock,
-          })
-          .select()
-          .single();
-
-        if (invError) throw invError;
-        if (newInvItem) {
-          setInventory((prev) => [...prev, newInvItem]);
-        }
-      }
-
-      // 2. Registrar historial en transactions
-      const parsedAmount =
-        transactionAmount.trim() !== '' ? parseFloat(transactionAmount) : null;
-
-      const transactionPayload = {
-        product_id: activeProduct.id,
-        location_id: selectedLocationId,
-        transaction_type: transactionType,
-        quantity_changed: quantity,
-        date: new Date().toISOString(),
-        purchase_cost: transactionType === 'in' ? parsedAmount : null,
-        sale_price: transactionType === 'out' ? parsedAmount : null,
-      };
-
-      const { error: txError } = await supabase.from('transactions').insert(transactionPayload);
-
-      if (txError) {
-        console.warn('Aviso registrando transacción en Supabase:', txError);
-      }
+      const { error } = await supabase.rpc('register_movement', {
+        p_product: activeProduct.id,
+        p_location: selectedLocationId,
+        p_type: transactionType,
+        p_quantity: quantity,
+        p_total: total,
+      });
+      if (error) throw error;
 
       handleCloseModal();
+      await Promise.all([fetchInventoryAndProducts(selectedLocationId), refreshSummary()]);
     } catch (err: unknown) {
-      const errorObj = err as { message?: string; details?: string };
-      const msg = errorObj?.message || errorObj?.details || 'Error al procesar movimiento';
       console.error('Error in handleConfirmTransaction:', err);
-      alert(`No se pudo procesar la transacción: ${msg}`);
+      alert(`No se pudo procesar el movimiento: ${errorText(err, 'error desconocido')}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -373,11 +379,20 @@ export default function DashboardPage() {
       return;
     }
 
+    const unitCost = parseMoney(editCost);
+    const unitPrice = parseMoney(editPrice);
+    if (unitCost === null || unitPrice === null) {
+      alert('Indica el costo y el precio de venta por unidad.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       const updatedData = {
         name: editName.trim(),
         description: editBrand.trim(),
+        unit_cost: unitCost,
+        unit_price: unitPrice,
       };
 
       const { error } = await supabase
@@ -403,31 +418,27 @@ export default function DashboardPage() {
     }
   };
 
-  // Eliminar producto completamente (CRUD: Delete con doble confirmación)
-  const handleDeleteProduct = async (productId: string) => {
+  // Archivar producto: sale del catálogo pero conserva su historial de ventas
+  const handleArchiveProduct = async (productId: string) => {
     try {
       setIsDeleting(true);
 
-      // 1. Eliminar relaciones en inventory
-      await supabase.from('inventory').delete().eq('product_id', productId);
+      const { error } = await supabase
+        .from('products')
+        .update({ archived_at: new Date().toISOString() })
+        .eq('id', productId);
+      if (error) throw error;
 
-      // 2. Eliminar transacciones históricas relacionadas si las hubiera
-      await supabase.from('transactions').delete().eq('product_id', productId);
-
-      // 3. Eliminar producto
-      const { error: prodError } = await supabase.from('products').delete().eq('id', productId);
-      if (prodError) throw prodError;
-
-      // 4. Actualizar estados locales
+      // Actualizar estados locales
       setProducts((prev) => prev.filter((p) => p.id !== productId));
       setInventory((prev) => prev.filter((i) => i.product_id !== productId));
 
       setSelectedProductDetail(null);
       setIsConfirmingDelete(false);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Error al eliminar el producto';
-      console.error('Error deleting product:', msg);
-      alert(`No se pudo eliminar el producto: ${msg}`);
+      const msg = errorText(err, 'error desconocido');
+      console.error('Error archiving product:', msg);
+      alert(`No se pudo quitar el producto: ${msg}`);
     } finally {
       setIsDeleting(false);
     }
@@ -480,6 +491,13 @@ export default function DashboardPage() {
       return;
     }
 
+    const unitCost = parseMoney(newProductCost);
+    const unitPrice = parseMoney(newProductPrice);
+    if (unitCost === null || unitPrice === null) {
+      alert('Indica el costo y el precio de venta por unidad.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
 
@@ -505,50 +523,19 @@ export default function DashboardPage() {
         }
       }
 
-      // Insertar en products
-      const { data: newProd, error: prodError } = await supabase
-        .from('products')
-        .insert({
-          name: newProductName.trim(),
-          description: newProductBrandDesc.trim(),
-          image_url: uploadedUrl,
-        })
-        .select()
-        .single();
+      // Producto, stock inicial y entrada con su costo se guardan juntos
+      const { error: createError } = await supabase.rpc('create_product', {
+        p_name: newProductName.trim(),
+        p_description: newProductBrandDesc.trim(),
+        p_image_url: uploadedUrl,
+        p_unit_cost: unitCost,
+        p_unit_price: unitPrice,
+        p_location: targetLocationId,
+        p_stock: Math.max(0, Number(newProductStock) || 0),
+      });
+      if (createError) throw createError;
 
-      if (prodError) throw prodError;
-
-      const initialQty = Math.max(0, Number(newProductStock) || 0);
-
-      // Insertar en inventory
-      if (newProd && targetLocationId) {
-        const { data: newInv, error: invError } = await supabase
-          .from('inventory')
-          .insert({
-            product_id: newProd.id,
-            location_id: targetLocationId,
-            quantity: initialQty,
-          })
-          .select()
-          .single();
-
-        if (invError) throw invError;
-
-        if (initialQty > 0) {
-          await supabase.from('transactions').insert({
-            product_id: newProd.id,
-            location_id: targetLocationId,
-            transaction_type: 'in',
-            quantity_changed: initialQty,
-            date: new Date().toISOString(),
-          });
-        }
-
-        setProducts((prev) => [newProd, ...prev]);
-        if (newInv && targetLocationId === selectedLocationId) {
-          setInventory((prev) => [...prev, newInv]);
-        }
-      }
+      await fetchInventoryAndProducts(selectedLocationId);
 
       setIsNewProductModalOpen(false);
       setNewProductName('');
@@ -556,6 +543,8 @@ export default function DashboardPage() {
       setNewProductFile(null);
       setNewProductPreview(null);
       setNewProductStock(0);
+      setNewProductCost('');
+      setNewProductPrice('');
     } catch (err: unknown) {
       const errorObj = err as { message?: string; details?: string };
       const msg = errorObj?.message || errorObj?.details || 'Error al crear producto';
@@ -694,6 +683,39 @@ export default function DashboardPage() {
             </div>
           )}
         </header>
+
+        {/* Ganancia bruta del mes en curso */}
+        <Link
+          href="/finances"
+          className="block mb-6 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-zinc-400">Ganancia bruta · {formatMonth(monthOf(new Date()))}</span>
+            <span className="text-xs text-zinc-500" aria-hidden="true">
+              Ver ›
+            </span>
+          </div>
+          {summaryFailed ? (
+            <p className="mt-1 text-sm text-rose-400">No se pudo calcular la ganancia.</p>
+          ) : (
+            <>
+              <p
+                className={`mt-1 text-2xl font-bold ${
+                  (monthSummary?.profit ?? 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
+                }`}
+              >
+                {monthSummary ? formatMoney(monthSummary.profit) : '—'}
+              </p>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {monthSummary
+                  ? `Vendido ${formatMoney(monthSummary.revenue)} · Costo ${formatMoney(monthSummary.cost)}${
+                      monthSummary.incomplete > 0 ? ' (incompleto)' : ''
+                    }`
+                  : 'Calculando...'}
+              </p>
+            </>
+          )}
+        </Link>
 
         {/* Grid de Productos */}
         {isLoading && products.length === 0 ? (
@@ -857,6 +879,9 @@ export default function DashboardPage() {
           setNewProductFile(null);
           setNewProductPreview(null);
           setNewProductStock(0);
+          setNewProductCost('');
+          setNewProductPrice('');
+          setNewProductLocationId(selectedLocationId);
           setIsNewProductModalOpen(true);
         }}
         aria-label="Añadir nuevo producto"
@@ -924,7 +949,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2.5 max-w-[270px] mx-auto shadow-inner">
               <button
                 type="button"
-                onClick={() => setQuantity((prev) => Math.max(1, prev - 1))}
+                onClick={() => changeQuantity(Math.max(1, quantity - 1))}
                 className="w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center rounded-xl bg-zinc-800/90 text-zinc-100 hover:bg-zinc-700 active:scale-90 transition text-2xl font-bold select-none"
               >
                 −
@@ -934,13 +959,13 @@ export default function DashboardPage() {
                 type="number"
                 min="1"
                 value={quantity}
-                onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))}
+                onChange={(e) => changeQuantity(Math.max(1, parseInt(e.target.value) || 1))}
                 className="w-24 bg-transparent text-center text-3xl sm:text-4xl font-extrabold text-zinc-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
 
               <button
                 type="button"
-                onClick={() => setQuantity((prev) => prev + 1)}
+                onClick={() => changeQuantity(quantity + 1)}
                 className="w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center rounded-xl bg-zinc-800/90 text-zinc-100 hover:bg-zinc-700 active:scale-90 transition text-2xl font-bold select-none"
               >
                 +
@@ -951,8 +976,8 @@ export default function DashboardPage() {
             <div className="my-7 sm:my-8 max-w-sm mx-auto w-full">
               <label className="block text-xs font-semibold text-zinc-400 mb-2.5 text-center uppercase tracking-wider">
                 {transactionType === 'in'
-                  ? 'Costo de compra total (opcional)'
-                  : 'Precio de venta total (opcional)'}
+                  ? 'Costo de compra total'
+                  : 'Precio de venta total'}
               </label>
               <div className="relative flex items-center">
                 <span className="absolute left-4 text-zinc-500 font-bold text-base pointer-events-none">
@@ -968,7 +993,10 @@ export default function DashboardPage() {
                       : 'Precio de venta total'
                   }
                   value={transactionAmount}
-                  onChange={(e) => setTransactionAmount(e.target.value)}
+                  onChange={(e) => {
+                    setAmountEdited(true);
+                    setTransactionAmount(e.target.value);
+                  }}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl py-3.5 pl-9 pr-4 text-center text-base font-semibold text-zinc-100 placeholder-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none shadow-sm"
                 />
               </div>
@@ -1117,6 +1145,36 @@ export default function DashboardPage() {
                       className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3.5 py-2.5 text-zinc-100 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-600"
                     />
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block text-xs font-semibold text-zinc-300">
+                      Costo por unidad
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        required
+                        placeholder="0.00"
+                        value={editCost}
+                        onChange={(e) => setEditCost(e.target.value)}
+                        className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                      />
+                    </label>
+                    <label className="block text-xs font-semibold text-zinc-300">
+                      Precio de venta
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        required
+                        placeholder="0.00"
+                        value={editPrice}
+                        onChange={(e) => setEditPrice(e.target.value)}
+                        className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                      />
+                    </label>
+                  </div>
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="button"
@@ -1145,6 +1203,11 @@ export default function DashboardPage() {
                     <p className="text-sm sm:text-base text-zinc-400 mt-1 font-medium">
                       {selectedProductDetail.description || 'Sin marca especificada'}
                     </p>
+                    <p className="text-sm text-zinc-300 mt-2">
+                      {selectedProductDetail.unit_cost == null || selectedProductDetail.unit_price == null
+                        ? 'Sin precios: pulsa Editar para agregarlos'
+                        : `Costo ${formatMoney(Number(selectedProductDetail.unit_cost))} · Venta ${formatMoney(Number(selectedProductDetail.unit_price))}`}
+                    </p>
                   </div>
 
                   <button
@@ -1152,6 +1215,8 @@ export default function DashboardPage() {
                     onClick={() => {
                       setEditName(selectedProductDetail.name);
                       setEditBrand(selectedProductDetail.description || '');
+                      setEditCost(String(selectedProductDetail.unit_cost ?? ''));
+                      setEditPrice(String(selectedProductDetail.unit_price ?? ''));
                       setIsEditingInfo(true);
                     }}
                     className="inline-flex items-center gap-1.5 py-2 px-3 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 text-zinc-300 text-xs font-semibold border border-zinc-700/60 active:scale-95 transition shrink-0"
@@ -1225,16 +1290,16 @@ export default function DashboardPage() {
               {isConfirmingDelete ? (
                 <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-center space-y-3 animate-in fade-in duration-150">
                   <p className="text-xs font-semibold text-rose-300">
-                    ¿Eliminar definitivamente este perfume? Se borrará de la base de datos y de todo el inventario.
+                    ¿Quitar este perfume del catálogo? Su historial de ventas se conserva en Finanzas.
                   </p>
                   <div className="flex items-center justify-center gap-2">
                     <button
                       type="button"
                       disabled={isDeleting}
-                      onClick={() => handleDeleteProduct(selectedProductDetail.id)}
+                      onClick={() => handleArchiveProduct(selectedProductDetail.id)}
                       className="py-2 px-4 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg active:scale-95 transition"
                     >
-                      {isDeleting ? 'Eliminando...' : 'Sí, eliminar definitivamente'}
+                      {isDeleting ? 'Quitando...' : 'Sí, quitar del catálogo'}
                     </button>
                     <button
                       type="button"
@@ -1260,7 +1325,7 @@ export default function DashboardPage() {
                       d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
                     />
                   </svg>
-                  Eliminar este perfume del catálogo
+                  Quitar este perfume del catálogo
                 </button>
               )}
             </div>
@@ -1384,6 +1449,37 @@ export default function DashboardPage() {
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  Costo por unidad
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    required
+                    placeholder="0.00"
+                    value={newProductCost}
+                    onChange={(e) => setNewProductCost(e.target.value)}
+                    className="mt-1.5 w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-zinc-300">
+                  Precio de venta
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    required
+                    placeholder="0.00"
+                    value={newProductPrice}
+                    onChange={(e) => setNewProductPrice(e.target.value)}
+                    className="mt-1.5 w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                  />
+                </label>
               </div>
 
               <div>
