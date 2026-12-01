@@ -14,6 +14,14 @@ function redirectTo(request: NextRequest, pathname: string) {
   return NextResponse.redirect(url);
 }
 
+// Redirige conservando las cookies de sesión que Supabase haya renovado o
+// borrado; sin esto el navegador se quedaría con los tokens anteriores.
+function redirectWithCookies(request: NextRequest, pathname: string, source: NextResponse) {
+  const redirect = redirectTo(request, pathname);
+  source.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
+  return redirect;
+}
+
 export async function updateSession(request: NextRequest) {
   // Si se desactiva explícitamente la autenticación para desarrollo local
   // (¡nunca pongas esta variable en Vercel!)
@@ -59,12 +67,12 @@ export async function updateSession(request: NextRequest) {
 
     // Si no hay usuario autenticado y se intenta acceder a rutas protegidas
     if (!user && isProtected(pathname)) {
-      return redirectTo(request, '/login');
+      return redirectWithCookies(request, '/login', response);
     }
 
     // Si ya hay usuario y está en /login (o en la raíz), enviarlo al dashboard
     if (user && (pathname.startsWith('/login') || pathname === '/')) {
-      return redirectTo(request, '/dashboard');
+      return redirectWithCookies(request, '/dashboard', response);
     }
 
     return response;
