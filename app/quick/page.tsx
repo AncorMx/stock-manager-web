@@ -1,0 +1,631 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { createClient } from '@/utils/supabase/client';
+import { errorText, formatMoney, parseMoney } from '@/lib/finance';
+import BarcodeScanner from '@/app/components/BarcodeScanner';
+import BrandSelect, { type Brand } from '@/app/dashboard/BrandSelect';
+
+const supabase = createClient();
+const LOCATION_KEY = 'inventory-location';
+
+type Mode = 'out' | 'in';
+
+interface Product {
+  id: string;
+  name: string;
+  barcode: string | null;
+  brand_id: string | null;
+  unit_cost: number | null;
+  unit_price: number | null;
+}
+
+interface Line {
+  product: Product;
+  quantity: number;
+  total: string;
+  edited: boolean;
+}
+
+const inputClass =
+  'w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700';
+
+const normalize = (text: string) =>
+  text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+export default function QuickPage() {
+  const [mode, setMode] = useState<Mode>('out');
+  const [locations, setLocations] = useState<{ id: string; name: string }[]>([]);
+  const [locationId, setLocationId] = useState('');
+  const [products, setProducts] = useState<Product[]>([]);
+  const [brands, setBrands] = useState<Brand[]>([]);
+  const [stock, setStock] = useState<Record<string, number>>({});
+  const [lines, setLines] = useState<Line[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState('');
+  const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+
+  const [newName, setNewName] = useState('');
+  const [newBrandId, setNewBrandId] = useState('');
+  const [newCost, setNewCost] = useState('');
+  const [newPrice, setNewPrice] = useState('');
+  const [assignSearch, setAssignSearch] = useState('');
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+
+  const brandName = (id: string | null) => brands.find((b) => b.id === id)?.name;
+
+  const loadCatalog = useCallback(async () => {
+    try {
+      setLoadError(null);
+      const [loc, prod, br] = await Promise.all([
+        supabase.from('locations').select('id, name').order('name'),
+        supabase
+          .from('products')
+          .select('id, name, barcode, brand_id, unit_cost, unit_price')
+          .is('archived_at', null)
+          .order('name'),
+        supabase.from('brands').select('id, name').order('name'),
+      ]);
+      if (loc.error) throw loc.error;
+      if (prod.error) throw prod.error;
+      if (br.error) throw br.error;
+      setLocations(loc.data ?? []);
+      setProducts((prod.data ?? []) as Product[]);
+      setBrands(br.data ?? []);
+
+      let saved: string | null = null;
+      try {
+        saved = localStorage.getItem(LOCATION_KEY);
+      } catch {
+        // Sin almacenamiento: se usa la primera ubicación
+      }
+      const list = loc.data ?? [];
+      setLocationId((current) => current || (list.find((l) => String(l.id) === saved) ?? list[0])?.id || '');
+    } catch (err: unknown) {
+      setLoadError(errorText(err, 'No se pudo cargar el catálogo.'));
+    }
+  }, []);
+
+  const loadStock = useCallback(async (location: string) => {
+    if (!location) return;
+    const { data, error } = await supabase.from('inventory').select('product_id, quantity').eq('location_id', location);
+    if (error) {
+      setLoadError(errorText(error, 'No se pudo cargar el stock.'));
+      return;
+    }
+    const map: Record<string, number> = {};
+    for (const row of data ?? []) map[row.product_id] = (map[row.product_id] ?? 0) + row.quantity;
+    setStock(map);
+  }, []);
+
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => {
+    loadStock(locationId);
+  }, [locationId, loadStock]);
+
+  const changeLocation = (id: string) => {
+    setLocationId(id);
+    try {
+      localStorage.setItem(LOCATION_KEY, id);
+    } catch {
+      // La ubicación cambia aunque no se recuerde
+    }
+  };
+
+  const unitAmount = useCallback(
+    (p: Product, m: Mode) => (m === 'in' ? p.unit_cost : p.unit_price),
+    []
+  );
+  const suggested = useCallback(
+    (p: Product, qty: number, m: Mode) => {
+      const unit = unitAmount(p, m);
+      return unit == null ? '' : String(Math.round(Number(unit) * qty * 100) / 100);
+    },
+    [unitAmount]
+  );
+
+  const addProduct = useCallback(
+    (product: Product) => {
+      setMessage(null);
+      setLines((prev) => {
+        const found = prev.find((l) => l.product.id === product.id);
+        if (found) {
+          return prev.map((l) => {
+            if (l !== found) return l;
+            const quantity = l.quantity + 1;
+            return { ...l, quantity, total: l.edited ? l.total : suggested(product, quantity, mode) };
+          });
+        }
+        return [...prev, { product, quantity: 1, total: suggested(product, 1, mode), edited: false }];
+      });
+    },
+    [mode, suggested]
+  );
+
+  const handleCode = (code: string) => {
+    const product = products.find((p) => p.barcode === code);
+    if (product) {
+      addProduct(product);
+      const count = (lines.find((l) => l.product.id === product.id)?.quantity ?? 0) + 1;
+      setScanStatus(`Agregado: ${product.name}${count > 1 ? ` (×${count})` : ''}`);
+      return;
+    }
+    // Código desconocido: se cierra la cámara para registrarlo
+    setIsScanning(false);
+    setUnknownCode(code);
+    setNewName('');
+    setNewBrandId('');
+    setNewCost('');
+    setNewPrice('');
+    setAssignSearch('');
+  };
+
+  const switchMode = (next: Mode) => {
+    if (next === mode) return;
+    if (lines.length > 0 && !confirm('Cambiar de modo vacía la lista actual. ¿Continuar?')) return;
+    setLines([]);
+    setMessage(null);
+    setMode(next);
+  };
+
+  const updateLine = (id: string, change: Partial<Line>) =>
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== id) return l;
+        const next = { ...l, ...change };
+        if (change.quantity !== undefined && !next.edited) next.total = suggested(l.product, change.quantity, mode);
+        return next;
+      })
+    );
+
+  const assignCode = async (product: Product) => {
+    if (!unknownCode) return;
+    try {
+      setIsSaving(true);
+      const { data, error } = await supabase
+        .from('products')
+        .update({ barcode: unknownCode })
+        .eq('id', product.id)
+        .select('id, name, barcode, brand_id, unit_cost, unit_price');
+      if (error) throw error.code === '23505' ? new Error('Ese código ya pertenece a otro producto.') : error;
+      if (!data?.length) throw new Error('No se guardó el código. Actualiza la página.');
+      const updated = data[0] as Product;
+      setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setUnknownCode(null);
+      addProduct(updated);
+    } catch (err: unknown) {
+      setMessage({ text: errorText(err, 'No se pudo asignar el código.'), error: true });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const createProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unknownCode) return;
+    const cost = parseMoney(newCost);
+    const price = parseMoney(newPrice);
+    if (!newName.trim() || cost === null || price === null) {
+      setMessage({ text: 'Indica nombre, costo y precio de venta.', error: true });
+      return;
+    }
+    try {
+      setIsSaving(true);
+      setMessage(null);
+      const { data, error } = await supabase.rpc('create_product', {
+        p_name: newName.trim(),
+        p_description: '',
+        p_image_url: null,
+        p_unit_cost: cost,
+        p_unit_price: price,
+        p_location: locationId,
+        p_stock: 0,
+        p_brand: newBrandId || null,
+        p_barcode: unknownCode,
+      });
+      if (error) throw error;
+      const created = (Array.isArray(data) ? data[0] : data) as Product;
+      setProducts((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'es')));
+      setUnknownCode(null);
+      addProduct(created);
+    } catch (err: unknown) {
+      setMessage({ text: errorText(err, 'No se pudo crear el producto.'), error: true });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const confirmAll = async () => {
+    const items = lines.map((l) => ({ product: l.product.id, quantity: l.quantity, total: parseMoney(l.total) }));
+    const missing = lines.find((_, i) => items[i].total === null);
+    if (missing) {
+      setMessage({
+        text: `Falta el ${mode === 'out' ? 'precio de venta' : 'costo'} de ${missing.product.name}.`,
+        error: true,
+      });
+      return;
+    }
+    try {
+      setIsSaving(true);
+      setMessage(null);
+      const { error } = await supabase.rpc('register_movements', { p_location: locationId, p_type: mode, p_items: items });
+      if (error) throw error;
+      const units = lines.reduce((acc, l) => acc + l.quantity, 0);
+      const amount = items.reduce((acc, i) => acc + (i.total ?? 0), 0);
+      setMessage({
+        text: `${mode === 'out' ? 'Venta registrada' : 'Entrada registrada'}: ${units} ${
+          units === 1 ? 'unidad' : 'unidades'
+        } por ${formatMoney(amount)}.`,
+        error: false,
+      });
+      setLines([]);
+      await loadStock(locationId);
+    } catch (err: unknown) {
+      setMessage({ text: errorText(err, 'No se pudo registrar. No se guardó nada.'), error: true });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const searchResults = useMemo(() => {
+    const terms = normalize(search).split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return [];
+    return products
+      .filter((p) => {
+        const text = normalize(`${p.name} ${brandName(p.brand_id) ?? ''} ${p.barcode ?? ''}`);
+        return terms.every((t) => text.includes(t));
+      })
+      .slice(0, 8);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, products, brands]);
+
+  const assignResults = useMemo(() => {
+    const terms = normalize(assignSearch).split(/\s+/).filter(Boolean);
+    return products
+      .filter((p) => !p.barcode)
+      .filter((p) => terms.every((t) => normalize(`${p.name} ${brandName(p.brand_id) ?? ''}`).includes(t)))
+      .slice(0, 8);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignSearch, products, brands]);
+
+  const total = lines.reduce((acc, l) => acc + (parseMoney(l.total) ?? 0), 0);
+  const units = lines.reduce((acc, l) => acc + l.quantity, 0);
+  const isSale = mode === 'out';
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans safe-page">
+      <main className="w-full max-w-2xl mx-auto safe-main space-y-5">
+        <header className="space-y-4">
+          <Link href="/dashboard" className="text-xs text-zinc-400 hover:text-zinc-200 font-medium">
+            ‹ Volver al inventario
+          </Link>
+          <h1 className="text-2xl font-extrabold tracking-tight">{isSale ? 'Venta rápida' : 'Recibir mercancía'}</h1>
+
+          <div role="tablist" aria-label="Tipo de operación" className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-2xl">
+            {(['out', 'in'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                onClick={() => switchMode(m)}
+                className={`py-2.5 rounded-xl text-sm font-semibold ${
+                  mode === m ? (m === 'out' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white') : 'text-zinc-400'
+                }`}
+              >
+                {m === 'out' ? 'Vender' : 'Recibir'}
+              </button>
+            ))}
+          </div>
+
+          <label className="block text-xs text-zinc-400">
+            Ubicación
+            <select
+              value={locationId}
+              onChange={(e) => changeLocation(e.target.value)}
+              disabled={lines.length > 0}
+              className={`${inputClass} mt-1.5 appearance-none disabled:opacity-60`}
+            >
+              {locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {lines.length > 0 && <p className="text-xs text-zinc-500 -mt-2">Vacía la lista para cambiar de ubicación.</p>}
+
+          {loadError && (
+            <p role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-sm text-rose-300">
+              {loadError}
+            </p>
+          )}
+        </header>
+
+        <button
+          type="button"
+          disabled={!locationId}
+          onClick={() => {
+            setScanStatus('');
+            setIsScanning(true);
+          }}
+          className="w-full py-4 rounded-2xl bg-zinc-100 text-zinc-950 font-bold flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          <svg className="w-5 h-5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
+          </svg>
+          Escanear productos
+        </button>
+
+        <div className="relative">
+          <input
+            type="search"
+            aria-label="Agregar producto por nombre"
+            placeholder="O busca por nombre para agregar"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className={inputClass}
+          />
+          {searchResults.length > 0 && (
+            <ul className="absolute z-20 left-0 right-0 mt-1 bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shadow-2xl">
+              {searchResults.map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addProduct(p);
+                      setSearch('');
+                    }}
+                    className="w-full px-4 py-3 text-left text-sm hover:bg-zinc-800 flex justify-between gap-3"
+                  >
+                    <span className="min-w-0 break-words">
+                      {p.name}
+                      <span className="block text-xs text-zinc-500">{brandName(p.brand_id) ?? 'Sin marca'}</span>
+                    </span>
+                    {isSale && <span className="text-xs text-zinc-400 shrink-0">{stock[p.id] ?? 0} en stock</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {message && (
+          <p
+            role={message.error ? 'alert' : 'status'}
+            className={`p-3 rounded-xl border text-sm ${
+              message.error
+                ? 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+                : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+            }`}
+          >
+            {message.text}
+          </p>
+        )}
+
+        <section className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+          <h2 className="p-4 font-bold border-b border-zinc-800">
+            {isSale ? 'Carrito' : 'Mercancía recibida'} {lines.length > 0 && `(${units})`}
+          </h2>
+          {lines.length === 0 ? (
+            <p className="p-8 text-center text-sm text-zinc-500">
+              Escanea o busca productos para {isSale ? 'venderlos' : 'darles entrada'}.
+            </p>
+          ) : (
+            <ul className="divide-y divide-zinc-800/70">
+              {lines.map((l) => {
+                const available = stock[l.product.id] ?? 0;
+                const short = isSale && l.quantity > available;
+                return (
+                  <li key={l.product.id} className="p-4 space-y-3">
+                    <div className="flex justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold break-words">{l.product.name}</p>
+                        <p className={`text-xs mt-0.5 ${short ? 'text-rose-400' : 'text-zinc-500'}`}>
+                          {brandName(l.product.brand_id) ?? 'Sin marca'} · {available} en stock
+                          {short ? ' (insuficiente)' : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Quitar ${l.product.name}`}
+                        onClick={() => setLines((prev) => prev.filter((x) => x.product.id !== l.product.id))}
+                        className="text-xs text-zinc-500 hover:text-rose-400 shrink-0"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl">
+                        <button
+                          type="button"
+                          aria-label="Restar uno"
+                          onClick={() => updateLine(l.product.id, { quantity: Math.max(1, l.quantity - 1) })}
+                          className="w-11 h-11 text-xl"
+                        >
+                          −
+                        </button>
+                        <span className="w-8 text-center font-bold" aria-label="Cantidad">
+                          {l.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Sumar uno"
+                          onClick={() => updateLine(l.product.id, { quantity: l.quantity + 1 })}
+                          className="w-11 h-11 text-xl"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <label className="flex-1 min-w-0 relative">
+                        <span className="sr-only">{isSale ? 'Precio de venta total' : 'Costo total'}</span>
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none">$</span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.01"
+                          placeholder={isSale ? 'Precio total' : 'Costo total'}
+                          value={l.total}
+                          onChange={(e) => updateLine(l.product.id, { total: e.target.value, edited: true })}
+                          className={`${inputClass} pl-7`}
+                        />
+                      </label>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {lines.length > 0 && (
+            <div className="p-4 border-t border-zinc-800 space-y-3">
+              <div className="flex justify-between font-semibold">
+                <span>Total</span>
+                <span>{formatMoney(total)}</span>
+              </div>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={confirmAll}
+                className={`w-full py-4 rounded-xl text-white font-bold disabled:opacity-50 ${
+                  isSale ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {isSaving ? 'Guardando...' : isSale ? `Confirmar venta (${units})` : `Confirmar entrada (${units})`}
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => confirm('¿Vaciar la lista?') && setLines([])}
+                className="w-full py-2 text-sm text-zinc-400"
+              >
+                Vaciar lista
+              </button>
+            </div>
+          )}
+        </section>
+      </main>
+
+      {isScanning && (
+        <BarcodeScanner continuous onDetected={handleCode} onClose={() => setIsScanning(false)} status={scanStatus} />
+      )}
+
+      {unknownCode && (
+        <div role="dialog" aria-modal="true" aria-labelledby="unknown-title" className="fixed inset-0 z-50 flex items-center justify-center safe-overlay">
+          <div className="fixed inset-0 bg-black/75" onClick={() => !isSaving && setUnknownCode(null)} />
+          <div className="relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-5 safe-modal overflow-y-auto">
+            <div>
+              <h2 id="unknown-title" className="text-lg font-bold">
+                Código no registrado
+              </h2>
+              <p className="text-sm text-zinc-400 mt-1 font-mono break-all">{unknownCode}</p>
+            </div>
+
+            {message?.error && (
+              <p role="alert" className="text-sm text-rose-400">
+                {message.text}
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <p className="text-sm font-semibold">Asignarlo a un producto existente</p>
+              <input
+                type="search"
+                aria-label="Buscar producto sin código"
+                placeholder="Buscar producto sin código"
+                value={assignSearch}
+                onChange={(e) => setAssignSearch(e.target.value)}
+                className={inputClass}
+              />
+              <ul className="max-h-48 overflow-y-auto divide-y divide-zinc-800 border border-zinc-800 rounded-xl">
+                {assignResults.length === 0 ? (
+                  <li className="p-3 text-sm text-zinc-500">No hay productos sin código que coincidan.</li>
+                ) : (
+                  assignResults.map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => assignCode(p)}
+                        className="w-full p-3 text-left text-sm hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        {p.name}
+                        <span className="block text-xs text-zinc-500">{brandName(p.brand_id) ?? 'Sin marca'}</span>
+                      </button>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+
+            {!isSale && (
+              <form onSubmit={createProduct} className="space-y-3 pt-4 border-t border-zinc-800">
+                <p className="text-sm font-semibold">O crear un producto nuevo</p>
+                <input
+                  required
+                  aria-label="Nombre del producto"
+                  placeholder="Nombre del producto"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className={inputClass}
+                />
+                <BrandSelect
+                  label="Marca"
+                  brands={brands}
+                  value={newBrandId}
+                  onChange={setNewBrandId}
+                  onBrandCreated={(b) => setBrands((prev) => [...prev, b].sort((x, y) => x.name.localeCompare(y.name, 'es')))}
+                  className={inputClass}
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-semibold text-zinc-300">
+                    Costo por unidad
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={newCost}
+                      onChange={(e) => setNewCost(e.target.value)}
+                      className={`${inputClass} mt-1.5`}
+                    />
+                  </label>
+                  <label className="text-xs font-semibold text-zinc-300">
+                    Precio de venta
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={newPrice}
+                      onChange={(e) => setNewPrice(e.target.value)}
+                      className={`${inputClass} mt-1.5`}
+                    />
+                  </label>
+                </div>
+                <button type="submit" disabled={isSaving} className="w-full py-3 rounded-xl bg-emerald-600 text-white font-semibold disabled:opacity-50">
+                  {isSaving ? 'Guardando...' : 'Crear y agregar a la lista'}
+                </button>
+              </form>
+            )}
+
+            <button type="button" disabled={isSaving} onClick={() => setUnknownCode(null)} className="w-full py-2 text-sm text-zinc-400">
+              Ignorar este código
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

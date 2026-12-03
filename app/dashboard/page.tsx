@@ -16,6 +16,8 @@ import {
   summarize,
   type MonthSummary,
 } from '@/lib/finance';
+import BarcodeScanner from '@/app/components/BarcodeScanner';
+import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
 import AccountDrawer, { type ViewMode } from './AccountDrawer';
 
@@ -40,6 +42,7 @@ interface Product {
   unit_cost?: number | null;
   unit_price?: number | null;
   brand_id?: string | null;
+  barcode?: string | null;
 }
 
 interface InventoryItem {
@@ -84,6 +87,8 @@ export default function DashboardPage() {
   const [newProductName, setNewProductName] = useState('');
   const [newProductBrandDesc, setNewProductBrandDesc] = useState('');
   const [newProductBrandId, setNewProductBrandId] = useState('');
+  const [newProductBarcode, setNewProductBarcode] = useState('');
+  const [barcodeTarget, setBarcodeTarget] = useState<'newProductBarcode' | 'editBarcode' | null>(null);
   const [newProductLocationId, setNewProductLocationId] = useState('');
   const [newProductCost, setNewProductCost] = useState('');
   const [newProductPrice, setNewProductPrice] = useState('');
@@ -100,6 +105,7 @@ export default function DashboardPage() {
   const [editName, setEditName] = useState<string>('');
   const [editBrand, setEditBrand] = useState<string>('');
   const [editBrandId, setEditBrandId] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
   const [editCost, setEditCost] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
@@ -170,7 +176,7 @@ export default function DashboardPage() {
   const searchTerms = normalize(search).split(/\s+/).filter(Boolean);
   const visibleProducts = products.filter((p) => {
     if (brandFilter === 'none' ? p.brand_id : brandFilter && p.brand_id !== brandFilter) return false;
-    const text = normalize(`${p.name} ${brandName(p.brand_id) ?? ''} ${p.description ?? ''}`);
+    const text = normalize(`${p.name} ${brandName(p.brand_id) ?? ''} ${p.description ?? ''} ${p.barcode ?? ''}`);
     return searchTerms.every((t) => text.includes(t));
   });
   const brandsInUse = brands.filter((b) => products.some((p) => p.brand_id === b.id));
@@ -205,7 +211,7 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode')
         .is('archived_at', null)
         .order('name', { ascending: true });
 
@@ -419,6 +425,11 @@ export default function DashboardPage() {
       alert('Revisa el costo y el precio: deben ser números positivos.');
       return;
     }
+    const barcode = editBarcode.trim() ? normalizeBarcode(editBarcode) : null;
+    if (editBarcode.trim() && !barcode) {
+      alert('El código de barras no es válido.');
+      return;
+    }
 
     try {
       setIsSubmitting(true);
@@ -428,6 +439,7 @@ export default function DashboardPage() {
         unit_cost: unitCost,
         unit_price: unitPrice,
         brand_id: editBrandId || null,
+        barcode,
       };
 
       const { data: saved, error } = await supabase
@@ -436,7 +448,7 @@ export default function DashboardPage() {
         .eq('id', selectedProductDetail.id)
         .select('id');
 
-      if (error) throw error;
+      if (error) throw error.code === '23505' ? new Error('Ese código de barras ya pertenece a otro producto.') : error;
       if (!saved || saved.length === 0) throw new Error('No se guardó ningún cambio. Actualiza la página.');
 
       // Actualizar estados
@@ -534,6 +546,11 @@ export default function DashboardPage() {
       alert('Indica el costo y el precio de venta por unidad.');
       return;
     }
+    const newBarcode = newProductBarcode.trim() ? normalizeBarcode(newProductBarcode) : null;
+    if (newProductBarcode.trim() && !newBarcode) {
+      alert('El código de barras no es válido.');
+      return;
+    }
 
     try {
       setIsSubmitting(true);
@@ -570,6 +587,7 @@ export default function DashboardPage() {
         p_location: targetLocationId,
         p_stock: Math.max(0, Number(newProductStock) || 0),
         p_brand: newProductBrandId || null,
+        p_barcode: newBarcode,
       });
       if (createError) throw createError;
 
@@ -614,6 +632,16 @@ export default function DashboardPage() {
                   Sincronizando...
                 </span>
               )}
+              <Link
+                href="/quick"
+                aria-label="Venta rápida"
+                title="Venta rápida"
+                className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-emerald-400 hover:border-zinc-700 transition-all"
+              >
+                <svg className="w-5 h-5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
+                </svg>
+              </Link>
               <Link
                 href="/finances"
                 className="inline-flex items-center gap-2 text-xs font-semibold px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition-all shadow-sm"
@@ -959,6 +987,13 @@ export default function DashboardPage() {
         )}
       </main>
 
+      {barcodeTarget && (
+        <BarcodeScanner
+          onDetected={(code) => (barcodeTarget === 'editBarcode' ? setEditBarcode(code) : setNewProductBarcode(code))}
+          onClose={() => setBarcodeTarget(null)}
+        />
+      )}
+
       {isAccountOpen && (
         <AccountDrawer
           user={user}
@@ -981,6 +1016,7 @@ export default function DashboardPage() {
           setNewProductStock(0);
           setNewProductCost('');
           setNewProductPrice('');
+          setNewProductBarcode('');
           setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
           setNewProductLocationId(selectedLocationId);
           setIsNewProductModalOpen(true);
@@ -1246,6 +1282,26 @@ export default function DashboardPage() {
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
                   />
                   <div>
+                    <label htmlFor="editBarcode-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Código de barras (opcional)</label>
+                    <div className="flex gap-2">
+                      <input
+                        id="editBarcode-input"
+                        inputMode="numeric"
+                        placeholder="Escanea o escribe"
+                        value={editBarcode}
+                        onChange={(e) => setEditBarcode(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700 min-w-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setBarcodeTarget('editBarcode')}
+                        className="px-4 rounded-xl bg-zinc-800 text-zinc-100 text-sm font-semibold shrink-0"
+                      >
+                        Escanear
+                      </button>
+                    </div>
+                  </div>
+                  <div>
                     <label className="block text-xs text-zinc-400 mb-1">Notas</label>
                     <input
                       type="text"
@@ -1326,6 +1382,7 @@ export default function DashboardPage() {
                       setEditName(selectedProductDetail.name);
                       setEditBrand(selectedProductDetail.description || '');
                       setEditBrandId(selectedProductDetail.brand_id ?? '');
+                      setEditBarcode(selectedProductDetail.barcode ?? '');
                       setEditCost(String(selectedProductDetail.unit_cost ?? ''));
                       setEditPrice(String(selectedProductDetail.unit_price ?? ''));
                       setIsEditingInfo(true);
@@ -1490,6 +1547,27 @@ export default function DashboardPage() {
                 onBrandCreated={addBrand}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
               />
+
+              <div>
+                <label htmlFor="newProductBarcode-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Código de barras (opcional)</label>
+                <div className="flex gap-2">
+                  <input
+                    id="newProductBarcode-input"
+                    inputMode="numeric"
+                    placeholder="Escanea o escribe"
+                    value={newProductBarcode}
+                    onChange={(e) => setNewProductBarcode(e.target.value)}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700 min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeTarget('newProductBarcode')}
+                    className="px-4 rounded-xl bg-zinc-800 text-zinc-100 text-sm font-semibold shrink-0"
+                  >
+                    Escanear
+                  </button>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Notas (opcional)</label>
