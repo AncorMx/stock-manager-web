@@ -16,6 +16,7 @@ import {
   summarize,
   type MonthSummary,
 } from '@/lib/finance';
+import BrandSelect, { type Brand } from './BrandSelect';
 import AccountDrawer, { type ViewMode } from './AccountDrawer';
 
 // Instanciación única del cliente Supabase
@@ -38,6 +39,7 @@ interface Product {
   image_url?: string | null;
   unit_cost?: number | null;
   unit_price?: number | null;
+  brand_id?: string | null;
 }
 
 interface InventoryItem {
@@ -54,6 +56,9 @@ export default function DashboardPage() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState<string>('');
   const [products, setProducts] = useState<Product[]>([]);
+  const [brands, setBrands] = useState<Brand[]>([]);
+  const [search, setSearch] = useState('');
+  const [brandFilter, setBrandFilter] = useState<string>('');
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
 
   // Estados de interfaz
@@ -78,6 +83,7 @@ export default function DashboardPage() {
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
   const [newProductName, setNewProductName] = useState('');
   const [newProductBrandDesc, setNewProductBrandDesc] = useState('');
+  const [newProductBrandId, setNewProductBrandId] = useState('');
   const [newProductLocationId, setNewProductLocationId] = useState('');
   const [newProductCost, setNewProductCost] = useState('');
   const [newProductPrice, setNewProductPrice] = useState('');
@@ -93,6 +99,7 @@ export default function DashboardPage() {
   const [isEditingInfo, setIsEditingInfo] = useState<boolean>(false);
   const [editName, setEditName] = useState<string>('');
   const [editBrand, setEditBrand] = useState<string>('');
+  const [editBrandId, setEditBrandId] = useState('');
   const [editCost, setEditCost] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
@@ -152,6 +159,22 @@ export default function DashboardPage() {
   };
 
   const isGrid = viewMode === 'grid';
+
+  const brandName = (id?: string | null) => brands.find((b) => b.id === id)?.name;
+  const addBrand = (brand: Brand) =>
+    setBrands((prev) => [...prev, brand].sort((a, b) => a.name.localeCompare(b.name, 'es')));
+
+  // Búsqueda sin distinguir mayúsculas ni acentos, por nombre, marca o notas
+  const normalize = (text: string) =>
+    text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const searchTerms = normalize(search).split(/\s+/).filter(Boolean);
+  const visibleProducts = products.filter((p) => {
+    if (brandFilter === 'none' ? p.brand_id : brandFilter && p.brand_id !== brandFilter) return false;
+    const text = normalize(`${p.name} ${brandName(p.brand_id) ?? ''} ${p.description ?? ''}`);
+    return searchTerms.every((t) => text.includes(t));
+  });
+  const brandsInUse = brands.filter((b) => products.some((p) => p.brand_id === b.id));
+  const hasUnbranded = products.some((p) => !p.brand_id);
   const productsLayout = isGrid
     ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
     : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
@@ -182,7 +205,7 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url, unit_cost, unit_price')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id')
         .is('archived_at', null)
         .order('name', { ascending: true });
 
@@ -242,8 +265,18 @@ export default function DashboardPage() {
     }
   };
 
+  const fetchBrands = async () => {
+    const { data, error } = await supabase.from('brands').select('id, name').order('name', { ascending: true });
+    if (error) {
+      console.error('Error al cargar marcas:', error.message);
+      return;
+    }
+    setBrands(data ?? []);
+  };
+
   useEffect(() => {
     fetchLocations();
+    fetchBrands();
   }, []);
 
   useEffect(() => {
@@ -379,10 +412,11 @@ export default function DashboardPage() {
       return;
     }
 
+    // Los precios son opcionales al editar; si se escriben, deben ser válidos
     const unitCost = parseMoney(editCost);
     const unitPrice = parseMoney(editPrice);
-    if (unitCost === null || unitPrice === null) {
-      alert('Indica el costo y el precio de venta por unidad.');
+    if ((editCost.trim() && unitCost === null) || (editPrice.trim() && unitPrice === null)) {
+      alert('Revisa el costo y el precio: deben ser números positivos.');
       return;
     }
 
@@ -393,14 +427,17 @@ export default function DashboardPage() {
         description: editBrand.trim(),
         unit_cost: unitCost,
         unit_price: unitPrice,
+        brand_id: editBrandId || null,
       };
 
-      const { error } = await supabase
+      const { data: saved, error } = await supabase
         .from('products')
         .update(updatedData)
-        .eq('id', selectedProductDetail.id);
+        .eq('id', selectedProductDetail.id)
+        .select('id');
 
       if (error) throw error;
+      if (!saved || saved.length === 0) throw new Error('No se guardó ningún cambio. Actualiza la página.');
 
       // Actualizar estados
       setProducts((prev) =>
@@ -532,6 +569,7 @@ export default function DashboardPage() {
         p_unit_price: unitPrice,
         p_location: targetLocationId,
         p_stock: Math.max(0, Number(newProductStock) || 0),
+        p_brand: newProductBrandId || null,
       });
       if (createError) throw createError;
 
@@ -612,6 +650,53 @@ export default function DashboardPage() {
                 </svg>
               </button>
             </div>
+          </div>
+
+          {/* Búsqueda y filtro por marca */}
+          <div className="space-y-3">
+            <div className="relative">
+              <svg
+                className="w-4 h-4 text-zinc-500 stroke-current absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
+                fill="none"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-4.35-4.35M17 10.5a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0z" />
+              </svg>
+              <input
+                type="search"
+                enterKeyHint="search"
+                aria-label="Buscar producto"
+                placeholder="Buscar por nombre, marca o nota"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
+              />
+            </div>
+
+            {(brandsInUse.length > 0 || brandFilter) && (
+              <div role="group" aria-label="Filtrar por marca" className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1">
+                {[
+                  { id: '', name: 'Todas' },
+                  ...brandsInUse,
+                  ...(hasUnbranded ? [{ id: 'none', name: 'Sin marca' }] : []),
+                ].map((b) => (
+                  <button
+                    key={b.id || 'all'}
+                    type="button"
+                    aria-pressed={brandFilter === b.id}
+                    onClick={() => setBrandFilter(b.id)}
+                    className={`shrink-0 px-3.5 py-2 rounded-full border text-xs font-semibold transition ${
+                      brandFilter === b.id
+                        ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
+                        : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    {b.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Selector de Ubicación y Botón de Nueva Ubicación */}
@@ -740,6 +825,20 @@ export default function DashboardPage() {
               </div>
             ))}
           </div>
+        ) : products.length > 0 && visibleProducts.length === 0 ? (
+          <div className="text-center py-12 px-4 bg-zinc-900/40 border border-zinc-800/80 rounded-2xl">
+            <p className="text-zinc-300 font-medium">Ningún producto coincide con la búsqueda.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setBrandFilter('');
+              }}
+              className="mt-3 text-sm text-emerald-400"
+            >
+              Mostrar todos
+            </button>
+          </div>
         ) : products.length === 0 ? (
           <div className="text-center py-16 px-4 bg-zinc-900/40 border border-zinc-800/80 rounded-2xl">
             <p className="text-zinc-300 font-medium">No hay productos registrados en el catálogo.</p>
@@ -747,7 +846,7 @@ export default function DashboardPage() {
           </div>
         ) : (
           <section className={productsLayout}>
-            {products.map((product) => {
+            {visibleProducts.map((product) => {
               const stock = getProductStock(product.id);
               const isOutOfStock = stock === 0;
 
@@ -759,6 +858,7 @@ export default function DashboardPage() {
                     setIsEditingInfo(false);
                     setEditName(product.name);
                     setEditBrand(product.description || '');
+                    setEditBrandId(product.brand_id ?? '');
                     setIsConfirmingDelete(false);
                   }}
                   className="min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group"
@@ -826,7 +926,7 @@ export default function DashboardPage() {
                       {product.name}
                     </h3>
                     <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
-                      {product.description || 'Sin marca especificada'}
+                      {brandName(product.brand_id) ?? 'Sin marca'}
                     </p>
                   </div>
 
@@ -881,6 +981,7 @@ export default function DashboardPage() {
           setNewProductStock(0);
           setNewProductCost('');
           setNewProductPrice('');
+          setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
           setNewProductLocationId(selectedLocationId);
           setIsNewProductModalOpen(true);
         }}
@@ -1136,8 +1237,16 @@ export default function DashboardPage() {
                       className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3.5 py-2.5 text-zinc-100 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-600"
                     />
                   </div>
+                  <BrandSelect
+                    label="Marca"
+                    brands={brands}
+                    value={editBrandId}
+                    onChange={setEditBrandId}
+                    onBrandCreated={addBrand}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                  />
                   <div>
-                    <label className="block text-xs text-zinc-400 mb-1">Marca / Notas</label>
+                    <label className="block text-xs text-zinc-400 mb-1">Notas</label>
                     <input
                       type="text"
                       value={editBrand}
@@ -1201,7 +1310,8 @@ export default function DashboardPage() {
                       {selectedProductDetail.name}
                     </h3>
                     <p className="text-sm sm:text-base text-zinc-400 mt-1 font-medium">
-                      {selectedProductDetail.description || 'Sin marca especificada'}
+                      {brandName(selectedProductDetail.brand_id) ?? 'Sin marca'}
+                      {selectedProductDetail.description ? ` · ${selectedProductDetail.description}` : ''}
                     </p>
                     <p className="text-sm text-zinc-300 mt-2">
                       {selectedProductDetail.unit_cost == null || selectedProductDetail.unit_price == null
@@ -1215,6 +1325,7 @@ export default function DashboardPage() {
                     onClick={() => {
                       setEditName(selectedProductDetail.name);
                       setEditBrand(selectedProductDetail.description || '');
+                      setEditBrandId(selectedProductDetail.brand_id ?? '');
                       setEditCost(String(selectedProductDetail.unit_cost ?? ''));
                       setEditPrice(String(selectedProductDetail.unit_price ?? ''));
                       setIsEditingInfo(true);
@@ -1371,11 +1482,20 @@ export default function DashboardPage() {
                 />
               </div>
 
+              <BrandSelect
+                label="Marca"
+                brands={brands}
+                value={newProductBrandId}
+                onChange={setNewProductBrandId}
+                onBrandCreated={addBrand}
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+              />
+
               <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Marca / Notas</label>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Notas (opcional)</label>
                 <input
                   type="text"
-                  placeholder="Ej. Armaf · Amaderado Especiado"
+                  placeholder="Ej. Amaderado especiado"
                   value={newProductBrandDesc}
                   onChange={(e) => setNewProductBrandDesc(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-700 transition"
