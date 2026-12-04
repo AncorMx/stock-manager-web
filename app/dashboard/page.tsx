@@ -17,6 +17,7 @@ import {
   type MonthSummary,
 } from '@/lib/finance';
 import BarcodeScanner from '@/app/components/BarcodeScanner';
+import ImageCropper from '@/app/components/ImageCropper';
 import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
 import AccountDrawer, { type ViewMode } from './AccountDrawer';
@@ -95,6 +96,10 @@ export default function DashboardPage() {
   const [newProductStock, setNewProductStock] = useState<number>(0);
   const [newProductFile, setNewProductFile] = useState<File | null>(null);
   const [newProductPreview, setNewProductPreview] = useState<string | null>(null);
+  // Foto original del producto nuevo, para poder reajustarla
+  const [newProductSource, setNewProductSource] = useState<File | null>(null);
+  const [cropJob, setCropJob] = useState<{ source: Blob; target: 'new' | 'detail' } | null>(null);
+  const [isLoadingCrop, setIsLoadingCrop] = useState(false);
 
   // Modal de Detalles del Producto
   const [selectedProductDetail, setSelectedProductDetail] = useState<Product | null>(null);
@@ -359,6 +364,21 @@ export default function DashboardPage() {
     }
   };
 
+  // Descargar la foto actual para reajustarla
+  const openCropForCurrent = async (imageUrl: string) => {
+    try {
+      setIsLoadingCrop(true);
+      const res = await fetch(imageUrl, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setCropJob({ source: await res.blob(), target: 'detail' });
+    } catch (err: unknown) {
+      console.error('Error al abrir la foto:', err);
+      alert('No se pudo abrir la foto actual. Puedes subirla de nuevo con "Cambiar foto".');
+    } finally {
+      setIsLoadingCrop(false);
+    }
+  };
+
   // Subir o cambiar foto en Supabase Storage
   const handleUploadProductImage = async (file: File, productId: string) => {
     try {
@@ -598,6 +618,7 @@ export default function DashboardPage() {
       setNewProductBrandDesc('');
       setNewProductFile(null);
       setNewProductPreview(null);
+      setNewProductSource(null);
       setNewProductStock(0);
       setNewProductCost('');
       setNewProductPrice('');
@@ -987,6 +1008,25 @@ export default function DashboardPage() {
         )}
       </main>
 
+      {cropJob && (
+        <ImageCropper
+          source={cropJob.source}
+          previewName={cropJob.target === 'detail' ? selectedProductDetail?.name : newProductName}
+          previewBrand={brandName(cropJob.target === 'detail' ? selectedProductDetail?.brand_id : newProductBrandId)}
+          onCancel={() => setCropJob(null)}
+          onConfirm={(file, previewUrl) => {
+            const job = cropJob;
+            setCropJob(null);
+            if (job.target === 'new') {
+              setNewProductFile(file);
+              setNewProductPreview(previewUrl);
+            } else if (selectedProductDetail) {
+              handleUploadProductImage(file, selectedProductDetail.id);
+            }
+          }}
+        />
+      )}
+
       {barcodeTarget && (
         <BarcodeScanner
           onDetected={(code) => (barcodeTarget === 'editBarcode' ? setEditBarcode(code) : setNewProductBarcode(code))}
@@ -1013,6 +1053,7 @@ export default function DashboardPage() {
           setNewProductBrandDesc('');
           setNewProductFile(null);
           setNewProductPreview(null);
+          setNewProductSource(null);
           setNewProductStock(0);
           setNewProductCost('');
           setNewProductPrice('');
@@ -1197,7 +1238,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Gran Contenedor de Foto con 'Aire' y Botón Flotante Sutil */}
-            <div className="relative w-full h-64 sm:h-80 rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 flex items-center justify-center mb-7 group shadow-2xl">
+            <div className="relative w-full max-w-sm mx-auto aspect-square rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 flex items-center justify-center mb-7 group shadow-2xl">
               {selectedProductDetail.image_url ? (
                 <img
                   src={selectedProductDetail.image_url}
@@ -1221,8 +1262,18 @@ export default function DashboardPage() {
                 </div>
               )}
 
-              {/* Botón flotante sutil en la esquina inferior derecha */}
-              <div className="absolute bottom-4 right-4 z-20">
+              {/* Botones flotantes en la esquina inferior derecha */}
+              <div className="absolute bottom-4 right-4 z-20 flex gap-2">
+                {selectedProductDetail.image_url && (
+                  <button
+                    type="button"
+                    disabled={isUploadingImage || isLoadingCrop}
+                    onClick={() => openCropForCurrent(selectedProductDetail.image_url!)}
+                    className="inline-flex items-center py-2 px-3.5 rounded-xl bg-zinc-900/85 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/70 text-xs font-semibold shadow-xl backdrop-blur-md transition-all active:scale-95 disabled:opacity-50"
+                  >
+                    {isLoadingCrop ? 'Abriendo...' : 'Ajustar'}
+                  </button>
+                )}
                 <label className="inline-flex items-center gap-2 py-2 px-3.5 rounded-xl bg-zinc-900/85 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/70 text-xs font-semibold cursor-pointer shadow-xl backdrop-blur-md transition-all active:scale-95 disabled:opacity-50">
                   <svg className="w-4 h-4 text-zinc-300 stroke-current" fill="none" viewBox="0 0 24 24">
                     <path
@@ -1247,8 +1298,9 @@ export default function DashboardPage() {
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) {
-                        handleUploadProductImage(file, selectedProductDetail.id);
+                        setCropJob({ source: file, target: 'detail' });
                       }
                     }}
                   />
@@ -1607,13 +1659,24 @@ export default function DashboardPage() {
                       className="hidden"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
+                        e.target.value = '';
                         if (file) {
-                          setNewProductFile(file);
-                          setNewProductPreview(URL.createObjectURL(file));
+                          setNewProductSource(file);
+                          setCropJob({ source: file, target: 'new' });
                         }
                       }}
                     />
                   </label>
+
+                  {newProductSource && (
+                    <button
+                      type="button"
+                      onClick={() => setCropJob({ source: newProductSource, target: 'new' })}
+                      className="text-xs text-zinc-300 hover:text-white transition"
+                    >
+                      Ajustar
+                    </button>
+                  )}
 
                   {newProductFile && (
                     <button
@@ -1621,6 +1684,7 @@ export default function DashboardPage() {
                       onClick={() => {
                         setNewProductFile(null);
                         setNewProductPreview(null);
+                        setNewProductSource(null);
                       }}
                       className="text-xs text-rose-400 hover:text-rose-300 transition"
                     >
