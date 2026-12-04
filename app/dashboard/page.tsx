@@ -91,8 +91,8 @@ export default function DashboardPage() {
   const [newProductBarcode, setNewProductBarcode] = useState('');
   const [barcodeTarget, setBarcodeTarget] = useState<'newProductBarcode' | 'editBarcode' | null>(null);
   const [newProductLocationId, setNewProductLocationId] = useState('');
-  const [newProductCost, setNewProductCost] = useState('');
-  const [newProductPrice, setNewProductPrice] = useState('');
+  const [newProductCost, setNewProductCost] = useState('0');
+  const [newProductPrice, setNewProductPrice] = useState('0');
   const [newProductStock, setNewProductStock] = useState<number>(0);
   const [newProductFile, setNewProductFile] = useState<File | null>(null);
   const [newProductPreview, setNewProductPreview] = useState<string | null>(null);
@@ -566,6 +566,14 @@ export default function DashboardPage() {
       alert('Indica el costo y el precio de venta por unidad.');
       return;
     }
+    if (
+      (unitCost === 0 || unitPrice === 0) &&
+      !confirm(
+        `${unitCost === 0 && unitPrice === 0 ? 'El costo y el precio están' : unitCost === 0 ? 'El costo está' : 'El precio de venta está'} en 0. ¿Guardar así? Podrás cambiarlo después al editar el producto.`
+      )
+    ) {
+      return;
+    }
     const newBarcode = newProductBarcode.trim() ? normalizeBarcode(newProductBarcode) : null;
     if (newProductBarcode.trim() && !newBarcode) {
       alert('El código de barras no es válido.');
@@ -620,8 +628,8 @@ export default function DashboardPage() {
       setNewProductPreview(null);
       setNewProductSource(null);
       setNewProductStock(0);
-      setNewProductCost('');
-      setNewProductPrice('');
+      setNewProductCost('0');
+      setNewProductPrice('0');
     } catch (err: unknown) {
       const errorObj = err as { message?: string; details?: string };
       const msg = errorObj?.message || errorObj?.details || 'Error al crear producto';
@@ -1055,8 +1063,8 @@ export default function DashboardPage() {
           setNewProductPreview(null);
           setNewProductSource(null);
           setNewProductStock(0);
-          setNewProductCost('');
-          setNewProductPrice('');
+          setNewProductCost('0');
+          setNewProductPrice('0');
           setNewProductBarcode('');
           setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
           setNewProductLocationId(selectedLocationId);
@@ -1563,7 +1571,7 @@ export default function DashboardPage() {
             onClick={() => !isSubmitting && setIsNewProductModalOpen(false)}
           />
 
-          <div className="relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-7 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200">
+          <div className="relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-7 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200 safe-modal overflow-y-auto overscroll-contain">
             <div className="flex items-center justify-between mb-5">
               <div>
                 <h2 className="text-xl font-bold text-zinc-100">Nuevo Producto</h2>
@@ -1725,6 +1733,8 @@ export default function DashboardPage() {
                     placeholder="0.00"
                     value={newProductCost}
                     onChange={(e) => setNewProductCost(e.target.value)}
+                    onFocus={() => newProductCost === '0' && setNewProductCost('')}
+                    onBlur={() => newProductCost.trim() === '' && setNewProductCost('0')}
                     className="mt-1.5 w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
                   />
                 </label>
@@ -1739,6 +1749,8 @@ export default function DashboardPage() {
                     placeholder="0.00"
                     value={newProductPrice}
                     onChange={(e) => setNewProductPrice(e.target.value)}
+                    onFocus={() => newProductPrice === '0' && setNewProductPrice('')}
+                    onBlur={() => newProductPrice.trim() === '' && setNewProductPrice('0')}
                     className="mt-1.5 w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
                   />
                 </label>
@@ -1789,7 +1801,7 @@ export default function DashboardPage() {
             onClick={() => !isCreatingLocation && setIsLocationModalOpen(false)}
           />
 
-          <div className="relative w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-7 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200">
+          <div className="relative w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-7 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200 safe-modal overflow-y-auto overscroll-contain">
             <div className="flex items-center justify-between mb-5">
               <div>
                 <h2 className="text-xl font-bold text-zinc-100">Nueva Ubicación</h2>
