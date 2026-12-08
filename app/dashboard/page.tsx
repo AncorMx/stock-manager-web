@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useState, useEffect } from 'react';
+import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { User } from '@supabase/supabase-js';
@@ -20,6 +20,7 @@ import BarcodeScanner from '@/app/components/BarcodeScanner';
 import ImageCropper from '@/app/components/ImageCropper';
 import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
+import { inventoryValue, needsRestock, totalsByProduct, type StockRow } from '@/lib/business';
 
 /** Presentaciones de perfume más comunes, en mililitros */
 const SIZE_OPTIONS_ML = [50, 60, 100, 125, 150, 200];
@@ -52,6 +53,7 @@ interface Product {
   brand_id?: string | null;
   barcode?: string | null;
   size_ml?: number | null;
+  min_stock?: number | null;
 }
 
 interface InventoryItem {
@@ -68,6 +70,13 @@ export default function DashboardPage() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState<string>('');
   const [products, setProducts] = useState<Product[]>([]);
+  // Stock de todas las ubicaciones (por pedir, valor del inventario y traspasos)
+  const [allStock, setAllStock] = useState<StockRow[]>([]);
+  const [newProductMinStock, setNewProductMinStock] = useState('');
+  const [editMinStock, setEditMinStock] = useState('');
+  const [transfer, setTransfer] = useState<{ from: string; to: string; qty: string; note: string } | null>(null);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [isTransferring, setIsTransferring] = useState(false);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState<string>('');
@@ -226,7 +235,7 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode, size_ml')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode, size_ml, min_stock')
         .is('archived_at', null)
         .order('name', { ascending: true });
 
@@ -240,8 +249,15 @@ export default function DashboardPage() {
 
       if (invError) throw invError;
 
+      // 3. Stock de todas las ubicaciones
+      const { data: allData, error: allError } = await supabase
+        .from('inventory')
+        .select('product_id, location_id, quantity');
+      if (allError) throw allError;
+
       setProducts(prodsData || []);
       setInventory(invData || []);
+      setAllStock((allData || []) as StockRow[]);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error al consultar inventario';
       console.error('Error fetching inventory:', msg);
@@ -307,6 +323,72 @@ export default function DashboardPage() {
   }, [selectedLocationId]);
 
   // Helper stock
+  const stockTotals = useMemo(() => totalsByProduct(allStock), [allStock]);
+  const totalStock = (productId: string) => stockTotals.get(String(productId)) ?? 0;
+  const stockAt = (productId: string, locationId: string) =>
+    allStock
+      .filter((s) => String(s.product_id) === String(productId) && String(s.location_id) === String(locationId))
+      .reduce((acc, s) => acc + (Number(s.quantity) || 0), 0);
+  const restockCount = useMemo(
+    () => products.filter((p) => needsRestock(p, stockTotals.get(String(p.id)) ?? 0)).length,
+    [products, stockTotals]
+  );
+  const stockValue = useMemo(() => inventoryValue(products, allStock).total, [products, allStock]);
+
+  /** Texto del stock mínimo: vacío = sin aviso; si no, entero de 0 a 9999 */
+  const parseMinStock = (text: string): number | null | undefined => {
+    if (text.trim() === '') return null;
+    const n = Number(text);
+    return Number.isInteger(n) && n >= 0 && n <= 9999 ? n : undefined;
+  };
+
+  const openTransfer = (productId: string) => {
+    const withStock = locations.filter((l) => stockAt(productId, l.id) > 0);
+    const from = withStock.find((l) => String(l.id) === String(selectedLocationId)) ?? withStock[0];
+    if (!from) return;
+    const to = locations.find((l) => String(l.id) !== String(from.id));
+    if (!to) return;
+    setTransferError(null);
+    setTransfer({ from: String(from.id), to: String(to.id), qty: '1', note: '' });
+  };
+
+  const submitTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transfer || !selectedProductDetail) return;
+    const available = stockAt(selectedProductDetail.id, transfer.from);
+    const qty = Number(transfer.qty);
+    if (!Number.isInteger(qty) || qty < 1) {
+      setTransferError('Indica cuántas unidades vas a mover.');
+      return;
+    }
+    if (qty > available) {
+      setTransferError(`Solo hay ${available} en el origen.`);
+      return;
+    }
+    if (transfer.from === transfer.to) {
+      setTransferError('Elige dos ubicaciones distintas.');
+      return;
+    }
+    try {
+      setIsTransferring(true);
+      setTransferError(null);
+      const { error } = await supabase.rpc('transfer_stock', {
+        p_product: selectedProductDetail.id,
+        p_from: transfer.from,
+        p_to: transfer.to,
+        p_quantity: qty,
+        p_note: transfer.note.trim() || null,
+      });
+      if (error) throw error;
+      setTransfer(null);
+      await fetchInventoryAndProducts(selectedLocationId);
+    } catch (err: unknown) {
+      setTransferError(errorText(err, 'No se pudo hacer el traspaso.'));
+    } finally {
+      setIsTransferring(false);
+    }
+  };
+
   const getProductStock = (productId: string): number => {
     const item = inventory.find(
       (inv) => inv.product_id === productId && inv.location_id === selectedLocationId
@@ -460,6 +542,11 @@ export default function DashboardPage() {
       alert('El código de barras no es válido.');
       return;
     }
+    const minStock = parseMinStock(editMinStock);
+    if (minStock === undefined) {
+      alert('El aviso de stock debe ser un número entero entre 0 y 9999.');
+      return;
+    }
 
     try {
       setIsSubmitting(true);
@@ -471,6 +558,7 @@ export default function DashboardPage() {
         brand_id: editBrandId || null,
         barcode,
         size_ml: editSize,
+        min_stock: minStock,
       };
 
       const { data: saved, error } = await supabase
@@ -590,6 +678,11 @@ export default function DashboardPage() {
       alert('El código de barras no es válido.');
       return;
     }
+    const newMinStock = parseMinStock(newProductMinStock);
+    if (newMinStock === undefined) {
+      alert('El aviso de stock debe ser un número entero entre 0 y 9999.');
+      return;
+    }
 
     try {
       setIsSubmitting(true);
@@ -628,6 +721,7 @@ export default function DashboardPage() {
         p_brand: newProductBrandId || null,
         p_barcode: newBarcode,
         p_size_ml: newProductSize,
+        p_min_stock: newMinStock,
       });
       if (createError) throw createError;
 
@@ -838,14 +932,15 @@ export default function DashboardPage() {
           )}
         </header>
 
-        {/* Ganancia bruta del mes en curso */}
+        {/* Ganancia bruta del mes en curso y resumen del negocio */}
+        <div className="grid grid-cols-2 gap-3 mb-6">
         <Link
           href="/finances"
-          className="block mb-6 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+          className="block min-w-0 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
         >
           <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-400">Ganancia bruta · {formatMonth(monthOf(new Date()))}</span>
-            <span className="text-xs text-zinc-500" aria-hidden="true">
+            <span className="text-xs text-zinc-400 truncate" title={formatMonth(monthOf(new Date()))}>Ganancia del mes</span>
+            <span className="text-xs text-zinc-500 shrink-0" aria-hidden="true">
               Ver ›
             </span>
           </div>
@@ -854,7 +949,7 @@ export default function DashboardPage() {
           ) : (
             <>
               <p
-                className={`mt-1 text-2xl font-bold ${
+                className={`mt-1 text-xl font-bold break-words ${
                   (monthSummary?.profit ?? 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
                 }`}
               >
@@ -870,6 +965,22 @@ export default function DashboardPage() {
             </>
           )}
         </Link>
+        <Link
+          href="/business"
+          className="block min-w-0 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-zinc-400">Negocio</span>
+            <span className="text-xs text-zinc-500 shrink-0" aria-hidden="true">
+              Ver ›
+            </span>
+          </div>
+          <p className={`mt-1 text-xl font-bold ${restockCount > 0 ? 'text-amber-400' : 'text-zinc-100'}`}>
+            {restockCount > 0 ? `${restockCount} por pedir` : 'Todo en stock'}
+          </p>
+          <p className="text-xs text-zinc-500 mt-0.5 break-words">Inventario {formatMoney(stockValue.atCost)} a costo</p>
+        </Link>
+        </div>
 
         {/* Grid de Productos */}
         {isLoading && products.length === 0 ? (
@@ -928,6 +1039,7 @@ export default function DashboardPage() {
                     setEditName(product.name);
                     setEditBrand(product.description || '');
                     setEditBrandId(product.brand_id ?? '');
+                    setTransfer(null);
                     setIsConfirmingDelete(false);
                   }}
                   className="min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group"
@@ -1002,6 +1114,11 @@ export default function DashboardPage() {
                       >
                         {isOutOfStock ? 'Agotado' : 'en stock'}
                       </span>
+                      {needsRestock(product, totalStock(product.id)) && (
+                        <span className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                          Por pedir
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -1095,6 +1212,7 @@ export default function DashboardPage() {
           setNewProductPrice('0');
           setNewProductBarcode('');
           setNewProductSize(DEFAULT_SIZE_ML);
+          setNewProductMinStock('');
           setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
           setNewProductLocationId(selectedLocationId);
           setIsNewProductModalOpen(true);
@@ -1386,6 +1504,21 @@ export default function DashboardPage() {
                     </select>
                   </div>
                   <div>
+                    <label htmlFor="editMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
+                    <input
+                      id="editMinStock-input"
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      max="9999"
+                      step="1"
+                      placeholder="Ej. 2 — aparecerá en «Por pedir»"
+                      value={editMinStock}
+                      onChange={(e) => setEditMinStock(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                    />
+                  </div>
+                  <div>
                     <label htmlFor="editBarcode-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Código de barras (opcional)</label>
                     <div className="flex gap-2">
                       <input
@@ -1489,6 +1622,7 @@ export default function DashboardPage() {
                       setEditBrandId(selectedProductDetail.brand_id ?? '');
                       setEditBarcode(selectedProductDetail.barcode ?? '');
                       setEditSize(selectedProductDetail.size_ml ?? DEFAULT_SIZE_ML);
+                      setEditMinStock(selectedProductDetail.min_stock == null ? '' : String(selectedProductDetail.min_stock));
                       setEditCost(String(selectedProductDetail.unit_cost ?? ''));
                       setEditPrice(String(selectedProductDetail.unit_price ?? ''));
                       setIsEditingInfo(true);
@@ -1532,6 +1666,143 @@ export default function DashboardPage() {
                 </div>
               </div>
             </div>
+
+            {/* Stock por ubicación, aviso de mínimo y traspasos */}
+            {(locations.length > 1 || selectedProductDetail.min_stock != null) && (
+              <div className="mb-4 p-4 bg-zinc-950/70 border border-zinc-800/80 rounded-2xl">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-zinc-400">
+                    Total {totalStock(selectedProductDetail.id)}
+                    {selectedProductDetail.min_stock != null ? ` · aviso al llegar a ${selectedProductDetail.min_stock}` : ''}
+                  </span>
+                  {needsRestock(selectedProductDetail, totalStock(selectedProductDetail.id)) && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                      Por pedir
+                    </span>
+                  )}
+                </div>
+                {locations.length > 1 && (
+                  <>
+                    <ul className="mt-3 space-y-1.5">
+                      {locations.map((l) => (
+                        <li key={l.id} className="flex items-center justify-between gap-3 text-sm">
+                          <span className="text-zinc-300 break-words">{l.name}</span>
+                          <span className="font-semibold text-zinc-100">{stockAt(selectedProductDetail.id, l.id)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {!transfer ? (
+                      <button
+                        type="button"
+                        disabled={totalStock(selectedProductDetail.id) === 0}
+                        onClick={() => openTransfer(selectedProductDetail.id)}
+                        className="mt-3 w-full py-2.5 rounded-xl text-sm font-semibold bg-zinc-800/80 text-zinc-200 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-40 transition"
+                      >
+                        ⇄ Traspasar a otra ubicación
+                      </button>
+                    ) : (
+                      <form onSubmit={submitTransfer} className="mt-3 pt-3 border-t border-zinc-800 space-y-3">
+                        <div className="grid grid-cols-2 gap-3">
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Desde
+                            <select
+                              value={transfer.from}
+                              onChange={(e) => {
+                                const from = e.target.value;
+                                setTransfer((t) =>
+                                  t
+                                    ? {
+                                        ...t,
+                                        from,
+                                        to:
+                                          t.to === from
+                                            ? String(locations.find((l) => String(l.id) !== from)?.id ?? t.to)
+                                            : t.to,
+                                      }
+                                    : t
+                                );
+                              }}
+                              className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                            >
+                              {locations
+                                .filter((l) => stockAt(selectedProductDetail.id, l.id) > 0)
+                                .map((l) => (
+                                  <option key={l.id} value={String(l.id)}>
+                                    {l.name} ({stockAt(selectedProductDetail.id, l.id)})
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Hacia
+                            <select
+                              value={transfer.to}
+                              onChange={(e) => setTransfer((t) => (t ? { ...t, to: e.target.value } : t))}
+                              className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                            >
+                              {locations
+                                .filter((l) => String(l.id) !== transfer.from)
+                                .map((l) => (
+                                  <option key={l.id} value={String(l.id)}>
+                                    {l.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Unidades
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="1"
+                              max={stockAt(selectedProductDetail.id, transfer.from)}
+                              step="1"
+                              required
+                              value={transfer.qty}
+                              onChange={(e) => setTransfer((t) => (t ? { ...t, qty: e.target.value } : t))}
+                              className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                            />
+                          </label>
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Nota (opcional)
+                            <input
+                              maxLength={200}
+                              value={transfer.note}
+                              onChange={(e) => setTransfer((t) => (t ? { ...t, note: e.target.value } : t))}
+                              className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                            />
+                          </label>
+                        </div>
+                        {transferError && (
+                          <p role="alert" className="text-sm text-rose-400">
+                            {transferError}
+                          </p>
+                        )}
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            disabled={isTransferring}
+                            className="flex-1 py-2.5 rounded-xl text-sm font-bold bg-zinc-100 text-zinc-950 disabled:opacity-50"
+                          >
+                            {isTransferring ? 'Moviendo...' : 'Traspasar'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isTransferring}
+                            onClick={() => setTransfer(null)}
+                            className="px-4 py-2.5 rounded-xl text-sm text-zinc-400"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Acciones Rápidas (+ Añadir Stock y − Registrar Venta) */}
             <div className="grid grid-cols-2 gap-3 mb-4">
@@ -1668,6 +1939,22 @@ export default function DashboardPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label htmlFor="newProductMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
+                <input
+                  id="newProductMinStock-input"
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  max="9999"
+                  step="1"
+                  placeholder="Ej. 2 — aparecerá en «Por pedir»"
+                  value={newProductMinStock}
+                  onChange={(e) => setNewProductMinStock(e.target.value)}
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                />
               </div>
 
               <div>
