@@ -24,6 +24,16 @@ import ImageCropper from '@/app/components/ImageCropper';
 import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
 import { inventoryValue, needsRestock, totalsByProduct, type StockRow } from '@/lib/business';
+import {
+  GENDERS,
+  PRODUCT_KINDS,
+  genderLabel,
+  kindLabel,
+  kindOf,
+  productSubtitle,
+  type Gender,
+  type ProductKind,
+} from '@/lib/productKinds';
 
 /** Presentaciones de perfume más comunes, en mililitros */
 const SIZE_OPTIONS_ML = [50, 60, 100, 125, 150, 200];
@@ -57,6 +67,59 @@ interface Product {
   barcode?: string | null;
   size_ml?: number | null;
   min_stock?: number | null;
+  kind?: ProductKind | null;
+  gender?: Gender | null;
+}
+
+const segmentClass = (active: boolean) =>
+  `flex-1 min-w-0 px-2 py-2.5 rounded-lg text-sm font-semibold transition ${
+    active ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
+  }`;
+
+/** Tipo de producto: decide si se piden ml y categoría */
+function KindPicker({ value, onChange }: { value: ProductKind; onChange: (k: ProductKind) => void }) {
+  return (
+    <div>
+      <span className="block text-xs font-semibold text-zinc-300 mb-1.5">Tipo de producto</span>
+      <div role="radiogroup" aria-label="Tipo de producto" className="flex gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-xl">
+        {PRODUCT_KINDS.map((k) => (
+          <button
+            key={k.id}
+            type="button"
+            role="radio"
+            aria-checked={value === k.id}
+            onClick={() => onChange(k.id)}
+            className={segmentClass(value === k.id)}
+          >
+            {k.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Categoría del perfume; al tocar la elegida se quita */
+function GenderPicker({ value, onChange }: { value: Gender | ''; onChange: (g: Gender | '') => void }) {
+  return (
+    <div>
+      <span className="block text-xs font-semibold text-zinc-300 mb-1.5">Categoría (opcional)</span>
+      <div role="radiogroup" aria-label="Categoría" className="flex gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-xl">
+        {GENDERS.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            role="radio"
+            aria-checked={value === g.id}
+            onClick={() => onChange(value === g.id ? '' : g.id)}
+            className={segmentClass(value === g.id)}
+          >
+            {g.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 interface InventoryItem {
@@ -86,6 +149,8 @@ export default function DashboardPage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState<string>('');
+  const [kindFilter, setKindFilter] = useState<ProductKind | ''>('');
+  const [genderFilter, setGenderFilter] = useState<Gender | ''>('');
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
 
   // Estados de interfaz
@@ -116,6 +181,8 @@ export default function DashboardPage() {
   const [newProductBrandId, setNewProductBrandId] = useState('');
   const [newProductBarcode, setNewProductBarcode] = useState('');
   const [newProductSize, setNewProductSize] = useState(DEFAULT_SIZE_ML);
+  const [newProductKind, setNewProductKind] = useState<ProductKind>('perfume');
+  const [newProductGender, setNewProductGender] = useState<Gender | ''>('');
   const [barcodeTarget, setBarcodeTarget] = useState<'newProductBarcode' | 'editBarcode' | null>(null);
   const [newProductLocationId, setNewProductLocationId] = useState('');
   const [newProductCost, setNewProductCost] = useState('0');
@@ -139,6 +206,8 @@ export default function DashboardPage() {
   const [editBrandId, setEditBrandId] = useState('');
   const [editBarcode, setEditBarcode] = useState('');
   const [editSize, setEditSize] = useState(DEFAULT_SIZE_ML);
+  const [editKind, setEditKind] = useState<ProductKind>('perfume');
+  const [editGender, setEditGender] = useState<Gender | ''>('');
   const [editCost, setEditCost] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
@@ -207,13 +276,25 @@ export default function DashboardPage() {
   const normalize = (text: string) =>
     text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   const searchTerms = normalize(search).split(/\s+/).filter(Boolean);
-  const visibleProducts = products.filter((p) => {
+  // Primero tipo y categoría; las marcas que se ofrecen son las de ese tipo
+  const productsOfKind = products.filter(
+    (p) => (!kindFilter || kindOf(p) === kindFilter) && (!genderFilter || p.gender === genderFilter)
+  );
+  const visibleProducts = productsOfKind.filter((p) => {
     if (brandFilter === 'none' ? p.brand_id : brandFilter && p.brand_id !== brandFilter) return false;
-    const text = normalize(`${p.name} ${brandName(p.brand_id) ?? ''} ${p.description ?? ''} ${p.barcode ?? ''}`);
+    const text = normalize(
+      `${p.name} ${brandName(p.brand_id) ?? ''} ${p.description ?? ''} ${p.barcode ?? ''} ${kindLabel(kindOf(p))} ${genderLabel(p.gender) ?? ''}`
+    );
     return searchTerms.every((t) => text.includes(t));
   });
-  const brandsInUse = brands.filter((b) => products.some((p) => p.brand_id === b.id));
-  const hasUnbranded = products.some((p) => !p.brand_id);
+  const brandsInUse = brands.filter((b) => productsOfKind.some((p) => p.brand_id === b.id));
+  const hasUnbranded = productsOfKind.some((p) => !p.brand_id);
+  const kindsInUse = PRODUCT_KINDS.filter((k) => products.some((p) => kindOf(p) === k.id));
+  const selectKindFilter = (kind: ProductKind | '') => {
+    setKindFilter(kind);
+    setGenderFilter('');
+    setBrandFilter('');
+  };
   const productsLayout = isGrid
     ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
     : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
@@ -245,7 +326,7 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode, size_ml, min_stock')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode, size_ml, min_stock, kind, gender')
         .is('archived_at', null)
         .order('name', { ascending: true });
 
@@ -614,8 +695,10 @@ export default function DashboardPage() {
         unit_price: unitPrice,
         brand_id: editBrandId || null,
         barcode,
-        size_ml: editSize,
+        size_ml: editKind === 'perfume' ? editSize : null,
         min_stock: minStock,
+        kind: editKind,
+        gender: editKind === 'perfume' ? editGender || null : null,
       };
 
       const { data: saved, error } = await supabase
@@ -721,6 +804,9 @@ export default function DashboardPage() {
     // El código de barras es de cada perfume: no se copia
     setNewProductBarcode('');
     setNewProductSize(copy?.size_ml ?? DEFAULT_SIZE_ML);
+    // Un producto nuevo toma el tipo y la categoría que estás filtrando
+    setNewProductKind(copy ? kindOf(copy) : kindFilter || 'perfume');
+    setNewProductGender(copy ? copy.gender ?? '' : kindFilter === 'perfume' ? genderFilter : '');
     setNewProductMinStock(copy?.min_stock != null ? String(copy.min_stock) : '');
     setNewProductBrandId(copy ? copy.brand_id ?? '' : brandFilter && brandFilter !== 'none' ? brandFilter : '');
     setNewProductLocationId(selectedLocationId);
@@ -812,8 +898,10 @@ export default function DashboardPage() {
         p_stock: Math.max(0, Number(newProductStock) || 0),
         p_brand: newProductBrandId || null,
         p_barcode: newBarcode,
-        p_size_ml: newProductSize,
+        p_size_ml: newProductKind === 'perfume' ? newProductSize : null,
         p_min_stock: newMinStock,
+        p_kind: newProductKind,
+        p_gender: newProductKind === 'perfume' ? newProductGender || null : null,
       });
       if (createError) throw createError;
 
@@ -928,6 +1016,44 @@ export default function DashboardPage() {
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
               />
             </div>
+
+            {(kindsInUse.length > 1 || kindFilter) && (
+              <div role="group" aria-label="Filtrar por tipo" className="flex gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-xl">
+                {[{ id: '' as const, plural: 'Todo' }, ...kindsInUse].map((k) => (
+                  <button
+                    key={k.id || 'all'}
+                    type="button"
+                    aria-pressed={kindFilter === k.id}
+                    onClick={() => selectKindFilter(k.id)}
+                    className={segmentClass(kindFilter === k.id)}
+                  >
+                    {k.plural}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(kindFilter === 'perfume' || (kindsInUse.length <= 1 && !kindFilter)) &&
+              products.some((p) => kindOf(p) === 'perfume' && p.gender) && (
+              <div role="group" aria-label="Filtrar por categoría" className="flex gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-xl">
+                {[{ id: '' as const, label: 'Todos' }, ...GENDERS].map((g) => (
+                  <button
+                    key={g.id || 'all'}
+                    type="button"
+                    aria-pressed={genderFilter === g.id}
+                    onClick={() => {
+                      setGenderFilter(g.id);
+                      setBrandFilter('');
+                    }}
+                    className={`flex-1 min-w-0 px-1 py-2 rounded-lg text-xs font-semibold transition ${
+                      genderFilter === g.id ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {(brandsInUse.length > 0 || brandFilter) && (
               <div role="group" aria-label="Filtrar por marca" className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1">
@@ -1135,7 +1261,8 @@ export default function DashboardPage() {
               const total = totalStock(product.id);
               // "Agotado" ya avisa cuando no queda nada; "Por pedir" marca lo que está por acabarse
               const lowStock = total > 0 && needsRestock(product, total);
-              const subtitle = `${brandName(product.brand_id) ?? 'Sin marca'}${product.size_ml ? ` · ${product.size_ml} ml` : ''}`;
+              const subtitle = productSubtitle(product, brandName(product.brand_id));
+              const isPerfume = kindOf(product) === 'perfume';
               const hasImage = !!product.image_url && product.image_url.trim() !== '';
               const photo = (
                 <>
@@ -1167,7 +1294,11 @@ export default function DashboardPage() {
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         strokeWidth="1.5"
-                        d="M10 3h4m-2 0v3m-4 3h8a2 2 0 012 2v8a3 3 0 01-3 3H9a3 3 0 01-3-3v-8a2 2 0 012-2z"
+                        d={
+                          isPerfume
+                            ? 'M10 3h4m-2 0v3m-4 3h8a2 2 0 012 2v8a3 3 0 01-3 3H9a3 3 0 01-3-3v-8a2 2 0 012-2z'
+                            : 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4'
+                        }
                       />
                     </svg>
                     <span className={`${isGrid ? 'text-sm' : 'text-[11px]'} font-bold tracking-wider text-zinc-400 uppercase`}>
@@ -1499,7 +1630,7 @@ export default function DashboardPage() {
             {/* Header del Modal */}
             <div className="flex items-center justify-between mb-5">
               <span className="text-xs font-semibold px-3 py-1 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60 uppercase tracking-wider">
-                Detalles del Perfume
+                Detalles del producto
               </span>
               <button
                 type="button"
@@ -1587,8 +1718,9 @@ export default function DashboardPage() {
                 /* Formulario de Edición de Nombre y Marca */
                 <div className="p-4 bg-zinc-950/80 border border-zinc-800 rounded-2xl space-y-3.5 animate-in fade-in duration-150">
                   <h4 className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                    Editar Información del Perfume
+                    Editar información
                   </h4>
+                  <KindPicker value={editKind} onChange={setEditKind} />
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">Nombre</label>
                     <input
@@ -1606,6 +1738,8 @@ export default function DashboardPage() {
                     onBrandCreated={addBrand}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
                   />
+                  {editKind === 'perfume' && (
+                  <>
                   <div>
                     <label htmlFor="editSize-select" className="block text-xs font-semibold text-zinc-300 mb-1.5">Contenido (ml)</label>
                     <select
@@ -1621,6 +1755,10 @@ export default function DashboardPage() {
                       ))}
                     </select>
                   </div>
+                  <GenderPicker value={editGender} onChange={setEditGender} />
+                  </>
+                  )}
+
                   <div>
                     <label htmlFor="editMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
                     <input
@@ -1721,8 +1859,7 @@ export default function DashboardPage() {
                       {selectedProductDetail.name}
                     </h3>
                     <p className="text-sm sm:text-base text-zinc-400 mt-1 font-medium">
-                      {brandName(selectedProductDetail.brand_id) ?? 'Sin marca'}
-                      {selectedProductDetail.size_ml ? ` · ${selectedProductDetail.size_ml} ml` : ''}
+                      {productSubtitle(selectedProductDetail, brandName(selectedProductDetail.brand_id))}
                       {selectedProductDetail.description ? ` · ${selectedProductDetail.description}` : ''}
                     </p>
                     <p className="text-sm text-zinc-300 mt-2">
@@ -1741,6 +1878,8 @@ export default function DashboardPage() {
                       setEditBrandId(selectedProductDetail.brand_id ?? '');
                       setEditBarcode(selectedProductDetail.barcode ?? '');
                       setEditSize(selectedProductDetail.size_ml ?? DEFAULT_SIZE_ML);
+                      setEditKind(kindOf(selectedProductDetail));
+                      setEditGender(selectedProductDetail.gender ?? '');
                       setEditMinStock(selectedProductDetail.min_stock == null ? '' : String(selectedProductDetail.min_stock));
                       setEditCost(String(selectedProductDetail.unit_cost ?? ''));
                       setEditPrice(String(selectedProductDetail.unit_price ?? ''));
@@ -2152,13 +2291,20 @@ export default function DashboardPage() {
             </div>
 
             <form onSubmit={handleAddProduct} className="space-y-4">
+              <KindPicker value={newProductKind} onChange={setNewProductKind} />
               <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Nombre del Perfume *</label>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Nombre *</label>
                 <input
                   type="text"
                   required
                   ref={newProductNameRef}
-                  placeholder="Ej. Club de Nuit Intense Man"
+                  placeholder={
+                    newProductKind === 'perfume'
+                      ? 'Ej. Club de Nuit Intense Man'
+                      : newProductKind === 'tecnologia'
+                      ? 'Ej. Echo Pop'
+                      : 'Ej. Estuche de regalo'
+                  }
                   value={newProductName}
                   onChange={(e) => setNewProductName(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-700 transition"
@@ -2174,6 +2320,8 @@ export default function DashboardPage() {
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
               />
 
+              {newProductKind === 'perfume' && (
+              <>
               <div>
                 <label htmlFor="newProductSize-select" className="block text-xs font-semibold text-zinc-300 mb-1.5">Contenido (ml)</label>
                 <select
@@ -2189,6 +2337,9 @@ export default function DashboardPage() {
                   ))}
                 </select>
               </div>
+              <GenderPicker value={newProductGender} onChange={setNewProductGender} />
+              </>
+              )}
 
               <div>
                 <label htmlFor="newProductMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
@@ -2231,7 +2382,7 @@ export default function DashboardPage() {
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Notas (opcional)</label>
                 <input
                   type="text"
-                  placeholder="Ej. Amaderado especiado"
+                  placeholder={newProductKind === 'perfume' ? 'Ej. Amaderado especiado' : 'Ej. Color negro, 5.ª generación'}
                   value={newProductBrandDesc}
                   onChange={(e) => setNewProductBrandDesc(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-700 transition"

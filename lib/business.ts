@@ -5,6 +5,8 @@ export interface BizProduct {
   name: string;
   brand_id?: string | null;
   size_ml?: number | null;
+  kind?: string | null;
+  gender?: string | null;
   unit_cost?: number | string | null;
   unit_price?: number | string | null;
   min_stock?: number | null;

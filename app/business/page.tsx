@@ -23,6 +23,7 @@ import {
   type BizProduct,
   type StockRow,
 } from '@/lib/business';
+import { productSubtitle } from '@/lib/productKinds';
 
 const supabase = createClient();
 
@@ -100,7 +101,7 @@ export default function BusinessPage() {
         supabase.from('locations').select('id, name').order('name'),
         supabase
           .from('products')
-          .select('id, name, brand_id, size_ml, unit_cost, unit_price, min_stock, archived_at, created_at')
+          .select('id, name, brand_id, size_ml, kind, gender, unit_cost, unit_price, min_stock, archived_at, created_at')
           .order('name'),
         supabase.from('brands').select('id, name').order('name'),
         supabase.from('inventory').select('product_id, location_id, quantity'),
@@ -140,7 +141,7 @@ export default function BusinessPage() {
     [locations]
   );
   const describe = (p: BizProduct) =>
-    [brandName(p.brand_id) ?? 'Sin marca', p.size_ml ? `${p.size_ml} ml` : null].filter(Boolean).join(' · ');
+    productSubtitle(p, brandName(p.brand_id));
 
   const { sales, losses } = useMemo(() => computeFifo(movements, adjustments), [movements, adjustments]);
   // Unidades sin compra registrada se valoran al costo del catálogo
