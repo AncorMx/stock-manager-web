@@ -108,6 +108,9 @@ export default function DashboardPage() {
 
   // Modal Centrado: Nuevo Producto (FAB)
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
+  // Producto del que se copian los datos al duplicar (null = producto en blanco)
+  const [duplicateOf, setDuplicateOf] = useState<Product | null>(null);
+  const newProductNameRef = React.useRef<HTMLInputElement>(null);
   const [newProductName, setNewProductName] = useState('');
   const [newProductBrandDesc, setNewProductBrandDesc] = useState('');
   const [newProductBrandId, setNewProductBrandId] = useState('');
@@ -704,12 +707,47 @@ export default function DashboardPage() {
   };
 
   // Crear producto desde el FAB (+)
+  /** Abre el formulario de producto nuevo, en blanco o con los datos de otro para duplicarlo */
+  const openNewProduct = (copy?: Product) => {
+    setDuplicateOf(copy ?? null);
+    setNewProductName(copy?.name ?? '');
+    setNewProductBrandDesc(copy?.description ?? '');
+    setNewProductFile(null);
+    setNewProductPreview(null);
+    setNewProductSource(null);
+    setNewProductStock(0);
+    setNewProductCost(copy?.unit_cost != null ? String(copy.unit_cost) : '0');
+    setNewProductPrice(copy?.unit_price != null ? String(copy.unit_price) : '0');
+    // El código de barras es de cada perfume: no se copia
+    setNewProductBarcode('');
+    setNewProductSize(copy?.size_ml ?? DEFAULT_SIZE_ML);
+    setNewProductMinStock(copy?.min_stock != null ? String(copy.min_stock) : '');
+    setNewProductBrandId(copy ? copy.brand_id ?? '' : brandFilter && brandFilter !== 'none' ? brandFilter : '');
+    setNewProductLocationId(selectedLocationId);
+    setIsNewProductModalOpen(true);
+    if (copy) {
+      // Deja el nombre seleccionado para escribir el nuevo directamente
+      setTimeout(() => {
+        newProductNameRef.current?.focus();
+        newProductNameRef.current?.select();
+      }, 50);
+    }
+  };
+
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetLocationId = newProductLocationId || selectedLocationId;
 
     if (!newProductName.trim()) {
       alert('Por favor ingresa el nombre del producto.');
+      return;
+    }
+    const sameName = (a: string) => a.trim().toLowerCase() === newProductName.trim().toLowerCase();
+    if (
+      duplicateOf &&
+      products.some((p) => sameName(p.name) && (p.brand_id ?? '') === newProductBrandId) &&
+      !confirm('Ya tienes un perfume con ese nombre y marca. ¿Crear otro igual?')
+    ) {
       return;
     }
 
@@ -1296,22 +1334,7 @@ export default function DashboardPage() {
       {/* FAB (+) */}
       <button
         type="button"
-        onClick={() => {
-          setNewProductName('');
-          setNewProductBrandDesc('');
-          setNewProductFile(null);
-          setNewProductPreview(null);
-          setNewProductSource(null);
-          setNewProductStock(0);
-          setNewProductCost('0');
-          setNewProductPrice('0');
-          setNewProductBarcode('');
-          setNewProductSize(DEFAULT_SIZE_ML);
-          setNewProductMinStock('');
-          setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
-          setNewProductLocationId(selectedLocationId);
-          setIsNewProductModalOpen(true);
-        }}
+        onClick={() => openNewProduct()}
         aria-label="Añadir nuevo producto"
         className="fixed safe-fab w-14 h-14 rounded-full bg-zinc-100 text-zinc-900 flex items-center justify-center shadow-2xl hover:bg-white hover:scale-105 active:scale-95 transition-transform z-40"
       >
@@ -1709,6 +1732,7 @@ export default function DashboardPage() {
                     </p>
                   </div>
 
+                  <div className="flex flex-col gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -1734,6 +1758,21 @@ export default function DashboardPage() {
                     </svg>
                     Editar
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = selectedProductDetail;
+                      setSelectedProductDetail(null);
+                      openNewProduct(p);
+                    }}
+                    className="inline-flex items-center gap-1.5 py-2 px-3 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 text-zinc-300 text-xs font-semibold border border-zinc-700/60 active:scale-95 transition shrink-0"
+                  >
+                    <svg className="w-3.5 h-3.5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 8h10a2 2 0 012 2v10a2 2 0 01-2 2H10a2 2 0 01-2-2V8zM16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2" />
+                    </svg>
+                    Duplicar
+                  </button>
+                  </div>
                 </div>
               )}
 
@@ -2096,8 +2135,12 @@ export default function DashboardPage() {
           <div className="relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-7 shadow-2xl z-10 animate-in fade-in zoom-in-95 duration-200 safe-modal overflow-y-auto overscroll-contain">
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h2 className="text-xl font-bold text-zinc-100">Nuevo Producto</h2>
-                <p className="text-xs text-zinc-400 mt-0.5">Registra un nuevo artículo en tu catálogo</p>
+                <h2 className="text-xl font-bold text-zinc-100">{duplicateOf ? 'Duplicar producto' : 'Nuevo Producto'}</h2>
+                <p className="text-xs text-zinc-400 mt-0.5 break-words">
+                  {duplicateOf
+                    ? `Copia de ${duplicateOf.name}: cambia el nombre y la foto`
+                    : 'Registra un nuevo artículo en tu catálogo'}
+                </p>
               </div>
               <button
                 type="button"
@@ -2114,6 +2157,7 @@ export default function DashboardPage() {
                 <input
                   type="text"
                   required
+                  ref={newProductNameRef}
                   placeholder="Ej. Club de Nuit Intense Man"
                   value={newProductName}
                   onChange={(e) => setNewProductName(e.target.value)}
