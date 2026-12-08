@@ -20,6 +20,13 @@ import BarcodeScanner from '@/app/components/BarcodeScanner';
 import ImageCropper from '@/app/components/ImageCropper';
 import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
+
+/** Presentaciones de perfume más comunes, en mililitros */
+const SIZE_OPTIONS_ML = [50, 60, 100, 125, 150, 200];
+const DEFAULT_SIZE_ML = 100;
+/** Incluye el valor actual por si el producto tiene una medida fuera de la lista */
+const sizeOptions = (current: number) =>
+  SIZE_OPTIONS_ML.includes(current) ? SIZE_OPTIONS_ML : [...SIZE_OPTIONS_ML, current].sort((a, b) => a - b);
 import AccountDrawer, { type ViewMode } from './AccountDrawer';
 
 // Instanciación única del cliente Supabase
@@ -44,6 +51,7 @@ interface Product {
   unit_price?: number | null;
   brand_id?: string | null;
   barcode?: string | null;
+  size_ml?: number | null;
 }
 
 interface InventoryItem {
@@ -89,6 +97,7 @@ export default function DashboardPage() {
   const [newProductBrandDesc, setNewProductBrandDesc] = useState('');
   const [newProductBrandId, setNewProductBrandId] = useState('');
   const [newProductBarcode, setNewProductBarcode] = useState('');
+  const [newProductSize, setNewProductSize] = useState(DEFAULT_SIZE_ML);
   const [barcodeTarget, setBarcodeTarget] = useState<'newProductBarcode' | 'editBarcode' | null>(null);
   const [newProductLocationId, setNewProductLocationId] = useState('');
   const [newProductCost, setNewProductCost] = useState('0');
@@ -111,6 +120,7 @@ export default function DashboardPage() {
   const [editBrand, setEditBrand] = useState<string>('');
   const [editBrandId, setEditBrandId] = useState('');
   const [editBarcode, setEditBarcode] = useState('');
+  const [editSize, setEditSize] = useState(DEFAULT_SIZE_ML);
   const [editCost, setEditCost] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
@@ -216,7 +226,7 @@ export default function DashboardPage() {
       // 1. Obtener productos con image_url
       const { data: prodsData, error: prodsError } = await supabase
         .from('products')
-        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode')
+        .select('id, name, description, created_at, image_url, unit_cost, unit_price, brand_id, barcode, size_ml')
         .is('archived_at', null)
         .order('name', { ascending: true });
 
@@ -460,6 +470,7 @@ export default function DashboardPage() {
         unit_price: unitPrice,
         brand_id: editBrandId || null,
         barcode,
+        size_ml: editSize,
       };
 
       const { data: saved, error } = await supabase
@@ -616,6 +627,7 @@ export default function DashboardPage() {
         p_stock: Math.max(0, Number(newProductStock) || 0),
         p_brand: newProductBrandId || null,
         p_barcode: newBarcode,
+        p_size_ml: newProductSize,
       });
       if (createError) throw createError;
 
@@ -922,7 +934,8 @@ export default function DashboardPage() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     {/* Renderizado de Foto Real o Placeholder con Silueta e Iniciales */}
-                    <div className="w-16 h-16 rounded-xl overflow-hidden bg-zinc-800/90 border border-zinc-700/60 flex items-center justify-center flex-shrink-0 relative shadow-inner">
+                    <div className="relative flex-shrink-0">
+                    <div className="w-16 h-16 rounded-xl overflow-hidden bg-zinc-800/90 border border-zinc-700/60 flex items-center justify-center relative shadow-inner">
                       {product.image_url && product.image_url.trim() !== '' ? (
                         <img
                           src={product.image_url}
@@ -959,6 +972,20 @@ export default function DashboardPage() {
                         </span>
                       </div>
                     </div>
+                    <span
+                      role="img"
+                      aria-label={product.barcode ? 'Código de barras registrado' : 'Falta registrar el código de barras'}
+                      title={product.barcode ? `Código: ${product.barcode}` : 'Sin código de barras'}
+                      className={`absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-lg border-2 border-zinc-900 flex items-center justify-center ${
+                        product.barcode ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-800 text-zinc-500'
+                      }`}
+                    >
+                      <svg className="w-3.5 h-3.5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
+                        {!product.barcode && <path strokeLinecap="round" strokeWidth="2.5" d="M4 20L20 4" />}
+                      </svg>
+                    </span>
+                    </div>
 
                     <div className="text-right">
                       <p
@@ -984,6 +1011,7 @@ export default function DashboardPage() {
                     </h3>
                     <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
                       {brandName(product.brand_id) ?? 'Sin marca'}
+                      {product.size_ml ? ` · ${product.size_ml} ml` : ''}
                     </p>
                   </div>
 
@@ -1066,6 +1094,7 @@ export default function DashboardPage() {
           setNewProductCost('0');
           setNewProductPrice('0');
           setNewProductBarcode('');
+          setNewProductSize(DEFAULT_SIZE_ML);
           setNewProductBrandId(brandFilter && brandFilter !== 'none' ? brandFilter : '');
           setNewProductLocationId(selectedLocationId);
           setIsNewProductModalOpen(true);
@@ -1342,6 +1371,21 @@ export default function DashboardPage() {
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
                   />
                   <div>
+                    <label htmlFor="editSize-select" className="block text-xs font-semibold text-zinc-300 mb-1.5">Contenido (ml)</label>
+                    <select
+                      id="editSize-select"
+                      value={editSize}
+                      onChange={(e) => setEditSize(Number(e.target.value))}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                    >
+                      {sizeOptions(editSize).map((ml) => (
+                        <option key={ml} value={ml}>
+                          {ml} ml
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
                     <label htmlFor="editBarcode-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Código de barras (opcional)</label>
                     <div className="flex gap-2">
                       <input
@@ -1427,6 +1471,7 @@ export default function DashboardPage() {
                     </h3>
                     <p className="text-sm sm:text-base text-zinc-400 mt-1 font-medium">
                       {brandName(selectedProductDetail.brand_id) ?? 'Sin marca'}
+                      {selectedProductDetail.size_ml ? ` · ${selectedProductDetail.size_ml} ml` : ''}
                       {selectedProductDetail.description ? ` · ${selectedProductDetail.description}` : ''}
                     </p>
                     <p className="text-sm text-zinc-300 mt-2">
@@ -1443,6 +1488,7 @@ export default function DashboardPage() {
                       setEditBrand(selectedProductDetail.description || '');
                       setEditBrandId(selectedProductDetail.brand_id ?? '');
                       setEditBarcode(selectedProductDetail.barcode ?? '');
+                      setEditSize(selectedProductDetail.size_ml ?? DEFAULT_SIZE_ML);
                       setEditCost(String(selectedProductDetail.unit_cost ?? ''));
                       setEditPrice(String(selectedProductDetail.unit_price ?? ''));
                       setIsEditingInfo(true);
@@ -1607,6 +1653,22 @@ export default function DashboardPage() {
                 onBrandCreated={addBrand}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 placeholder-zinc-500 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
               />
+
+              <div>
+                <label htmlFor="newProductSize-select" className="block text-xs font-semibold text-zinc-300 mb-1.5">Contenido (ml)</label>
+                <select
+                  id="newProductSize-select"
+                  value={newProductSize}
+                  onChange={(e) => setNewProductSize(Number(e.target.value))}
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-100 text-base focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                >
+                  {sizeOptions(newProductSize).map((ml) => (
+                    <option key={ml} value={ml}>
+                      {ml} ml
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <div>
                 <label htmlFor="newProductBarcode-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Código de barras (opcional)</label>
