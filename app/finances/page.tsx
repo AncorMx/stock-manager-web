@@ -8,6 +8,7 @@ import {
   errorText,
   formatMoney,
   formatMonth,
+  loadAdjustments,
   loadMovements,
   monthlyHistory,
   monthOf,
@@ -50,7 +51,8 @@ export default function FinancesPage() {
     try {
       setIsLoading(true);
       setError(null);
-      setSales(computeSales(await loadMovements(supabase)));
+      const [moves, adjustments] = await Promise.all([loadMovements(supabase), loadAdjustments(supabase)]);
+      setSales(computeSales(moves, adjustments));
     } catch (err: unknown) {
       setError(errorText(err, 'No se pudieron cargar las ventas.'));
     } finally {

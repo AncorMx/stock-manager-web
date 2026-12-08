@@ -3,7 +3,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/utils/supabase/client';
-import { computeSales, errorText, formatMoney, loadMovements, type Movement, type Sale } from '@/lib/finance';
+import {
+  adjustmentLabel,
+  computeFifo,
+  errorText,
+  formatMoney,
+  loadAdjustments,
+  loadMovements,
+  type Adjustment,
+  type Loss,
+  type Movement,
+} from '@/lib/finance';
 import {
   idleProducts,
   inventoryValue,
@@ -71,6 +81,7 @@ export default function BusinessPage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [stock, setStock] = useState<StockRow[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
+  const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [transfersMissing, setTransfersMissing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -85,7 +96,7 @@ export default function BusinessPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const [locRes, prodRes, brandRes, invRes, moves, trRes] = await Promise.all([
+      const [locRes, prodRes, brandRes, invRes, moves, adjusts, trRes] = await Promise.all([
         supabase.from('locations').select('id, name').order('name'),
         supabase
           .from('products')
@@ -94,6 +105,7 @@ export default function BusinessPage() {
         supabase.from('brands').select('id, name').order('name'),
         supabase.from('inventory').select('product_id, location_id, quantity'),
         loadMovements(supabase),
+        loadAdjustments(supabase),
         supabase
           .from('stock_transfers')
           .select('id, product_id, from_location, to_location, quantity, note, created_at')
@@ -106,6 +118,7 @@ export default function BusinessPage() {
       setBrands((brandRes.data ?? []) as Brand[]);
       setStock((invRes.data ?? []) as StockRow[]);
       setMovements(moves);
+      setAdjustments(adjusts);
       // Sin la tabla de traspasos el resto del reporte sigue funcionando
       setTransfersMissing(!!trRes.error);
       setTransfers(trRes.error ? [] : ((trRes.data ?? []) as Transfer[]));
@@ -129,7 +142,20 @@ export default function BusinessPage() {
   const describe = (p: BizProduct) =>
     [brandName(p.brand_id) ?? 'Sin marca', p.size_ml ? `${p.size_ml} ml` : null].filter(Boolean).join(' · ');
 
-  const sales: Sale[] = useMemo(() => computeSales(movements), [movements]);
+  const { sales, losses } = useMemo(() => computeFifo(movements, adjustments), [movements, adjustments]);
+  // Unidades sin compra registrada se valoran al costo del catálogo
+  const lossValue = useCallback(
+    (l: Loss) => {
+      const unitCost = Number(productById.get(String(l.product_id))?.unit_cost);
+      return l.cost + (Number.isFinite(unitCost) ? l.unitsWithoutCost * unitCost : 0);
+    },
+    [productById]
+  );
+  const recentLosses = useMemo(() => [...losses].reverse().slice(0, 20), [losses]);
+  const monthLoss = useMemo(() => {
+    const start = periodStart('month');
+    return losses.filter((l) => !start || new Date(l.created_at) >= start).reduce((acc, l) => acc + lossValue(l), 0);
+  }, [losses, lossValue]);
   const totals = useMemo(() => totalsByProduct(stock), [stock]);
   const value = useMemo(() => inventoryValue(products, stock), [products, stock]);
 
@@ -443,6 +469,56 @@ export default function BusinessPage() {
                           {r.value === null ? 'Sin costo' : formatMoney(r.value)}
                         </span>
                         <span className="block text-xs text-zinc-500 mt-0.5">{plural(r.stock, 'unidad', 'unidades')}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Quitados sin vender */}
+            <section className={sectionClass} aria-labelledby="losses-title">
+              <div className="p-4 border-b border-zinc-800 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 id="losses-title" className="font-bold">
+                    Quitados sin vender
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Mermas, regalos, uso personal y correcciones. Se quitan desde el detalle del perfume.
+                  </p>
+                </div>
+                {monthLoss > 0 && (
+                  <span className="text-right shrink-0">
+                    <span className="block text-sm font-bold text-rose-300">{formatMoney(monthLoss)}</span>
+                    <span className="block text-[11px] text-zinc-500">perdido este mes</span>
+                  </span>
+                )}
+              </div>
+              {recentLosses.length === 0 ? (
+                <p className="p-8 text-center text-sm text-zinc-500">
+                  {isLoading ? 'Cargando...' : 'Todavía no has quitado unidades sin venderlas.'}
+                </p>
+              ) : (
+                <ul className="divide-y divide-zinc-800/70">
+                  {recentLosses.map((l) => (
+                    <li key={l.id} className="p-4 flex justify-between gap-3">
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold break-words">
+                          {productById.get(String(l.product_id))?.name ?? 'Producto'}
+                        </span>
+                        <span className="block text-xs text-zinc-500 mt-0.5 break-words">
+                          {adjustmentLabel(l.reason)} · {locationName(l.location_id)}
+                          {l.note ? ` · ${l.note}` : ''}
+                        </span>
+                      </span>
+                      <span className="text-right shrink-0">
+                        <span className="block text-sm font-semibold">−{plural(l.quantity, 'ud.', 'uds.')}</span>
+                        <span className="block text-xs text-zinc-500 mt-0.5">
+                          {l.reason === 'error' ? 'Corrección' : lossValue(l) > 0 ? formatMoney(lossValue(l)) : formatDay(l.created_at)}
+                        </span>
+                        {l.reason !== 'error' && lossValue(l) > 0 && (
+                          <span className="block text-[11px] text-zinc-600">{formatDay(l.created_at)}</span>
+                        )}
                       </span>
                     </li>
                   ))}

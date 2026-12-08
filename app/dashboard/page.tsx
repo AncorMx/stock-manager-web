@@ -10,7 +10,10 @@ import {
   errorText,
   formatMoney,
   formatMonth,
+  ADJUSTMENT_REASONS,
+  loadAdjustments,
   loadMovements,
+  type AdjustmentReason,
   monthOf,
   parseMoney,
   summarize,
@@ -77,6 +80,9 @@ export default function DashboardPage() {
   const [transfer, setTransfer] = useState<{ from: string; to: string; qty: string; note: string } | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
+  const [removal, setRemoval] = useState<{ location: string; qty: string; reason: AdjustmentReason | ''; note: string } | null>(null);
+  const [removalError, setRemovalError] = useState<string | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState<string>('');
@@ -212,7 +218,8 @@ export default function DashboardPage() {
   // Ganancia bruta del mes en curso
   const refreshSummary = useCallback(async () => {
     try {
-      const sales = computeSales(await loadMovements(supabase));
+      const [moves, adjustments] = await Promise.all([loadMovements(supabase), loadAdjustments(supabase)]);
+      const sales = computeSales(moves, adjustments);
       setMonthSummary(summarize(monthOf(new Date()), sales));
       setSummaryFailed(false);
     } catch (err: unknown) {
@@ -348,6 +355,7 @@ export default function DashboardPage() {
     if (!from) return;
     const to = locations.find((l) => String(l.id) !== String(from.id));
     if (!to) return;
+    setRemoval(null);
     setTransferError(null);
     setTransfer({ from: String(from.id), to: String(to.id), qty: '1', note: '' });
   };
@@ -386,6 +394,52 @@ export default function DashboardPage() {
       setTransferError(errorText(err, 'No se pudo hacer el traspaso.'));
     } finally {
       setIsTransferring(false);
+    }
+  };
+
+  const openRemoval = (productId: string) => {
+    const withStock = locations.filter((l) => stockAt(productId, l.id) > 0);
+    const from = withStock.find((l) => String(l.id) === String(selectedLocationId)) ?? withStock[0];
+    if (!from) return;
+    setTransfer(null);
+    setRemovalError(null);
+    setRemoval({ location: String(from.id), qty: '1', reason: '', note: '' });
+  };
+
+  const submitRemoval = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!removal || !selectedProductDetail) return;
+    const available = stockAt(selectedProductDetail.id, removal.location);
+    const qty = Number(removal.qty);
+    if (!Number.isInteger(qty) || qty < 1) {
+      setRemovalError('Indica cuántas unidades vas a quitar.');
+      return;
+    }
+    if (qty > available) {
+      setRemovalError(`Solo hay ${available} en esa ubicación.`);
+      return;
+    }
+    if (!removal.reason) {
+      setRemovalError('Elige el motivo.');
+      return;
+    }
+    try {
+      setIsRemoving(true);
+      setRemovalError(null);
+      const { error } = await supabase.rpc('adjust_stock', {
+        p_product: selectedProductDetail.id,
+        p_location: removal.location,
+        p_quantity: qty,
+        p_reason: removal.reason,
+        p_note: removal.note.trim() || null,
+      });
+      if (error) throw error;
+      setRemoval(null);
+      await Promise.all([fetchInventoryAndProducts(selectedLocationId), refreshSummary()]);
+    } catch (err: unknown) {
+      setRemovalError(errorText(err, 'No se pudieron quitar las unidades.'));
+    } finally {
+      setIsRemoving(false);
     }
   };
 
@@ -988,19 +1042,30 @@ export default function DashboardPage() {
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <div
                 key={n}
-                className="bg-zinc-900/50 border border-zinc-800/60 rounded-2xl p-4 h-44 animate-pulse flex flex-col justify-between"
+                className={`bg-zinc-900/50 border border-zinc-800/60 rounded-2xl animate-pulse flex flex-col overflow-hidden ${isGrid ? '' : 'p-3'}`}
               >
-                <div className="flex justify-between items-start">
-                  <div className="w-16 h-16 bg-zinc-800 rounded-xl" />
-                  <div className="w-12 h-8 bg-zinc-800 rounded" />
-                </div>
-                <div className="space-y-2">
-                  <div className="w-3/4 h-4 bg-zinc-800 rounded" />
-                  <div className="w-1/2 h-3 bg-zinc-800/60 rounded" />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="h-9 bg-zinc-800 rounded-xl" />
-                  <div className="h-9 bg-zinc-800 rounded-xl" />
+                {isGrid ? (
+                  <div className="aspect-square bg-zinc-800" />
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <div className="w-24 h-24 bg-zinc-800 rounded-xl" />
+                    <div className="flex-1 space-y-2">
+                      <div className="w-3/4 h-4 bg-zinc-800 rounded" />
+                      <div className="w-1/2 h-3 bg-zinc-800/60 rounded" />
+                    </div>
+                  </div>
+                )}
+                <div className={`space-y-3 ${isGrid ? 'p-3' : 'pt-3'}`}>
+                  {isGrid && (
+                    <div className="space-y-2">
+                      <div className="w-3/4 h-4 bg-zinc-800 rounded" />
+                      <div className="w-1/2 h-3 bg-zinc-800/60 rounded" />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="h-9 bg-zinc-800 rounded-xl" />
+                    <div className="h-9 bg-zinc-800 rounded-xl" />
+                  </div>
                 </div>
               </div>
             ))}
@@ -1029,6 +1094,65 @@ export default function DashboardPage() {
             {visibleProducts.map((product) => {
               const stock = getProductStock(product.id);
               const isOutOfStock = stock === 0;
+              const total = totalStock(product.id);
+              // "Agotado" ya avisa cuando no queda nada; "Por pedir" marca lo que está por acabarse
+              const lowStock = total > 0 && needsRestock(product, total);
+              const subtitle = `${brandName(product.brand_id) ?? 'Sin marca'}${product.size_ml ? ` · ${product.size_ml} ml` : ''}`;
+              const hasImage = !!product.image_url && product.image_url.trim() !== '';
+              const photo = (
+                <>
+                  {hasImage ? (
+                    <img
+                      src={product.image_url!}
+                      alt={product.name}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                        const fallback = e.currentTarget.nextElementSibling;
+                        if (fallback) (fallback as HTMLElement).style.display = 'flex';
+                      }}
+                    />
+                  ) : null}
+                  <div
+                    className={`w-full h-full flex-col items-center justify-center bg-gradient-to-br from-zinc-800 via-zinc-850 to-zinc-900 ${
+                      hasImage ? 'hidden' : 'flex'
+                    }`}
+                  >
+                    <svg
+                      className={`${isGrid ? 'w-10 h-10' : 'w-6 h-6'} text-zinc-500 mb-1 stroke-current`}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="1.5"
+                        d="M10 3h4m-2 0v3m-4 3h8a2 2 0 012 2v8a3 3 0 01-3 3H9a3 3 0 01-3-3v-8a2 2 0 012-2z"
+                      />
+                    </svg>
+                    <span className={`${isGrid ? 'text-sm' : 'text-[11px]'} font-bold tracking-wider text-zinc-400 uppercase`}>
+                      {getInitials(product.name)}
+                    </span>
+                  </div>
+                </>
+              );
+              const barcodeBadge = (
+                <span
+                  role="img"
+                  aria-label={product.barcode ? 'Código de barras registrado' : 'Falta registrar el código de barras'}
+                  title={product.barcode ? `Código: ${product.barcode}` : 'Sin código de barras'}
+                  className={`absolute ${isGrid ? 'top-2 right-2 w-7 h-7' : 'bottom-1 right-1 w-6 h-6'} rounded-lg flex items-center justify-center ${
+                    product.barcode ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-950/80 text-zinc-400 backdrop-blur-sm'
+                  }`}
+                >
+                  <svg className="w-3.5 h-3.5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
+                    {!product.barcode && <path strokeLinecap="round" strokeWidth="2.5" d="M4 20L20 4" />}
+                  </svg>
+                </span>
+              );
 
               return (
                 <article
@@ -1040,97 +1164,67 @@ export default function DashboardPage() {
                     setEditBrand(product.description || '');
                     setEditBrandId(product.brand_id ?? '');
                     setTransfer(null);
+                    setRemoval(null);
                     setIsConfirmingDelete(false);
                   }}
-                  className="min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group"
+                  className={`min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl flex flex-col hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group ${
+                    isGrid ? 'overflow-hidden' : 'p-3'
+                  }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    {/* Renderizado de Foto Real o Placeholder con Silueta e Iniciales */}
-                    <div className="relative flex-shrink-0">
-                    <div className="w-16 h-16 rounded-xl overflow-hidden bg-zinc-800/90 border border-zinc-700/60 flex items-center justify-center relative shadow-inner">
-                      {product.image_url && product.image_url.trim() !== '' ? (
-                        <img
-                          src={product.image_url}
-                          alt={product.name}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                            const fallback = e.currentTarget.nextElementSibling;
-                            if (fallback) (fallback as HTMLElement).style.display = 'flex';
-                          }}
-                        />
-                      ) : null}
-
-                      <div
-                        className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-zinc-800 via-zinc-850 to-zinc-900 ${
-                          product.image_url && product.image_url.trim() !== '' ? 'hidden' : 'flex'
-                        }`}
-                      >
-                        <svg
-                          className="w-5 h-5 text-zinc-400 mb-0.5 stroke-current"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="1.5"
-                            d="M10 3h4m-2 0v3m-4 3h8a2 2 0 012 2v8a3 3 0 01-3 3H9a3 3 0 01-3-3v-8a2 2 0 012-2z"
-                          />
-                        </svg>
-                        <span className="text-[10px] font-bold tracking-wider text-zinc-300 uppercase">
-                          {getInitials(product.name)}
-                        </span>
-                      </div>
-                    </div>
-                    <span
-                      role="img"
-                      aria-label={product.barcode ? 'Código de barras registrado' : 'Falta registrar el código de barras'}
-                      title={product.barcode ? `Código: ${product.barcode}` : 'Sin código de barras'}
-                      className={`absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-lg border-2 border-zinc-900 flex items-center justify-center ${
-                        product.barcode ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-800 text-zinc-500'
-                      }`}
-                    >
-                      <svg className="w-3.5 h-3.5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
-                        {!product.barcode && <path strokeLinecap="round" strokeWidth="2.5" d="M4 20L20 4" />}
-                      </svg>
-                    </span>
-                    </div>
-
-                    <div className="text-right">
-                      <p
-                        className={`text-2xl sm:text-3xl font-extrabold leading-none ${
-                          isOutOfStock ? 'text-rose-400' : 'text-zinc-100'
-                        }`}
-                      >
-                        {stock}
-                      </p>
+                  {isGrid ? (
+                    <div className="relative aspect-square bg-zinc-800/90 overflow-hidden">
+                      {photo}
                       <span
-                        className={`text-xs font-medium block mt-1 ${
-                          isOutOfStock ? 'text-rose-400/80' : 'text-zinc-400'
+                        className={`absolute top-2 left-2 px-2 py-1 rounded-lg bg-zinc-950/80 backdrop-blur-sm text-xs font-semibold leading-none ${
+                          isOutOfStock ? 'text-rose-300' : 'text-zinc-100'
                         }`}
                       >
-                        {isOutOfStock ? 'Agotado' : 'en stock'}
+                        {isOutOfStock ? 'Agotado' : `${stock} en stock`}
                       </span>
-                      {needsRestock(product, totalStock(product.id)) && (
-                        <span className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                      {barcodeBadge}
+                      {lowStock && (
+                        <span className="absolute bottom-2 left-2 px-2 py-1 rounded-lg bg-amber-400 text-zinc-950 text-[10px] font-bold uppercase tracking-wide leading-none">
                           Por pedir
                         </span>
                       )}
                     </div>
-                  </div>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      <div className="relative flex-shrink-0 w-24 h-24 rounded-xl overflow-hidden bg-zinc-800/90 border border-zinc-700/60">
+                        {photo}
+                        {barcodeBadge}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-semibold text-zinc-100 text-base leading-snug break-words line-clamp-2">
+                          {product.name}
+                        </h3>
+                        <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">{subtitle}</p>
+                        {lowStock && (
+                          <span className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                            Por pedir
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <p className={`text-2xl font-extrabold leading-none ${isOutOfStock ? 'text-rose-400' : 'text-zinc-100'}`}>
+                          {stock}
+                        </p>
+                        <span className={`text-xs font-medium block mt-1 ${isOutOfStock ? 'text-rose-400/80' : 'text-zinc-400'}`}>
+                          {isOutOfStock ? 'Agotado' : 'en stock'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
-                  <div className="mt-4 mb-4">
-                    <h3 className={`font-semibold text-zinc-100 leading-snug break-words ${isGrid ? 'text-sm line-clamp-2' : 'text-base'}`}>
-                      {product.name}
-                    </h3>
-                    <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
-                      {brandName(product.brand_id) ?? 'Sin marca'}
-                      {product.size_ml ? ` · ${product.size_ml} ml` : ''}
-                    </p>
-                  </div>
+                  <div className={`flex flex-col flex-1 ${isGrid ? 'p-3' : 'pt-3'}`}>
+                  {isGrid && (
+                    <div className="mb-3">
+                      <h3 className="font-semibold text-zinc-100 text-sm leading-snug break-words line-clamp-2">
+                        {product.name}
+                      </h3>
+                      <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">{subtitle}</p>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2 mt-auto">
                     <button
@@ -1153,6 +1247,7 @@ export default function DashboardPage() {
                     >
                       {isGrid ? 'Vender' : '− Vender'}
                     </button>
+                  </div>
                   </div>
                 </article>
               );
@@ -1828,6 +1923,116 @@ export default function DashboardPage() {
               >
                 − Registrar Venta
               </button>
+            </div>
+
+            {/* Quitar unidades sin venderlas (errores, mermas, regalos) */}
+            <div className="mb-4">
+              {!removal ? (
+                <button
+                  type="button"
+                  disabled={totalStock(selectedProductDetail.id) === 0}
+                  onClick={() => openRemoval(selectedProductDetail.id)}
+                  className="w-full py-2.5 rounded-xl text-sm font-semibold bg-zinc-950/70 text-zinc-300 border border-zinc-800 hover:bg-zinc-900 disabled:opacity-40 transition"
+                >
+                  Quitar sin vender
+                </button>
+              ) : (
+                <form onSubmit={submitRemoval} className="p-4 bg-zinc-950/70 border border-zinc-800/80 rounded-2xl space-y-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-zinc-100">Quitar sin vender</h4>
+                    <p className="text-xs text-zinc-500 mt-0.5">No cuenta como venta. Queda registrado en Negocio.</p>
+                  </div>
+                  <label className="block text-xs font-semibold text-zinc-300">
+                    Motivo
+                    <select
+                      required
+                      value={removal.reason}
+                      onChange={(e) => setRemoval((r) => (r ? { ...r, reason: e.target.value as AdjustmentReason } : r))}
+                      className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                    >
+                      <option value="" disabled>
+                        Elige el motivo
+                      </option>
+                      {ADJUSTMENT_REASONS.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {removal.reason === 'error' && (
+                    <p className="text-xs text-zinc-400">
+                      Se quitan como si nunca hubieran entrado: su costo deja de contar en tus finanzas.
+                    </p>
+                  )}
+                  {removal.reason !== '' && removal.reason !== 'error' && (
+                    <p className="text-xs text-zinc-400">Su costo se cuenta como pérdida en Negocio.</p>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="text-xs font-semibold text-zinc-300">
+                      Desde
+                      <select
+                        value={removal.location}
+                        onChange={(e) => setRemoval((r) => (r ? { ...r, location: e.target.value } : r))}
+                        className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                      >
+                        {locations
+                          .filter((l) => stockAt(selectedProductDetail.id, l.id) > 0)
+                          .map((l) => (
+                            <option key={l.id} value={String(l.id)}>
+                              {l.name} ({stockAt(selectedProductDetail.id, l.id)})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label className="text-xs font-semibold text-zinc-300">
+                      Unidades
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="1"
+                        max={stockAt(selectedProductDetail.id, removal.location)}
+                        step="1"
+                        required
+                        value={removal.qty}
+                        onChange={(e) => setRemoval((r) => (r ? { ...r, qty: e.target.value } : r))}
+                        className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-xs font-semibold text-zinc-300">
+                    Nota (opcional)
+                    <input
+                      maxLength={200}
+                      value={removal.note}
+                      onChange={(e) => setRemoval((r) => (r ? { ...r, note: e.target.value } : r))}
+                      className="mt-1.5 w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-zinc-100 text-base"
+                    />
+                  </label>
+                  {removalError && (
+                    <p role="alert" className="text-sm text-rose-400">
+                      {removalError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={isRemoving}
+                      className="flex-1 py-2.5 rounded-xl text-sm font-bold bg-zinc-100 text-zinc-950 disabled:opacity-50"
+                    >
+                      {isRemoving ? 'Quitando...' : `Quitar ${Number(removal.qty) > 0 ? removal.qty : ''}`.trim()}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRemoving}
+                      onClick={() => setRemoval(null)}
+                      className="px-4 py-2.5 rounded-xl text-sm text-zinc-400"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
             {/* Zona de Peligro: Eliminar Producto (Doble Confirmación) */}

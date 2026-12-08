@@ -54,12 +54,117 @@ export async function loadMovements(supabase: SupabaseClient): Promise<Movement[
   }
 }
 
+export type AdjustmentReason = 'error' | 'merma' | 'regalo' | 'uso' | 'otro';
+
+export const ADJUSTMENT_REASONS: { id: AdjustmentReason; label: string }[] = [
+  { id: 'error', label: 'Me equivoqué al registrar' },
+  { id: 'merma', label: 'Se rompió o dañó' },
+  { id: 'regalo', label: 'Regalo o muestra' },
+  { id: 'uso', label: 'Uso personal' },
+  { id: 'otro', label: 'Otro motivo' },
+];
+
+export const adjustmentLabel = (reason: string) =>
+  ADJUSTMENT_REASONS.find((r) => r.id === reason)?.label ?? 'Otro motivo';
+
+/** Unidades quitadas sin venderse */
+export interface Adjustment {
+  id: number;
+  product_id: string;
+  location_id: string;
+  quantity: number;
+  reason: AdjustmentReason;
+  note: string | null;
+  created_at: string;
+}
+
+/** Una salida sin venta con el costo de las unidades que se llevó */
+export interface Loss extends Adjustment {
+  cost: number;
+  incompleteCost: boolean;
+  /** Unidades que no tenían una compra registrada de dónde tomar el costo */
+  unitsWithoutCost: number;
+}
+
+/** Todas las salidas sin venta, de la más antigua a la más reciente. Sin la tabla instalada devuelve []. */
+export async function loadAdjustments(supabase: SupabaseClient): Promise<Adjustment[]> {
+  const all: Adjustment[] = [];
+  for (let from = 0; ; ) {
+    const { data, error } = await supabase
+      .from('stock_adjustments')
+      .select('id, product_id, location_id, quantity, reason, note, created_at')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') return [];
+      throw error;
+    }
+    const rows = (data ?? []) as Adjustment[];
+    if (rows.length === 0) return all;
+    all.push(...rows);
+    from += rows.length;
+  }
+}
+
 /** Ventas con su costo FIFO. Las canceladas no consumen lotes ni generan importes. */
-export function computeSales(movements: Movement[]): Sale[] {
+export function computeSales(movements: Movement[], adjustments: Adjustment[] = []): Sale[] {
+  return computeFifo(movements, adjustments).sales;
+}
+
+/**
+ * Recorre compras, ventas y salidas sin venta en orden de fecha.
+ * Ventas y mermas toman las unidades más antiguas; un "error" deshace la entrada más reciente.
+ */
+export function computeFifo(movements: Movement[], adjustments: Adjustment[] = []): { sales: Sale[]; losses: Loss[] } {
   const lots: Record<string, { qty: number; unitCost: number | null }[]> = {};
   const sales: Sale[] = [];
+  const losses: Loss[] = [];
+
+  const removeUnits = (productId: string, quantity: number, newestFirst: boolean) => {
+    const queue = (lots[productId] ??= []);
+    let pending = quantity;
+    let cost = 0;
+    let incompleteCost = false;
+    while (pending > 0 && queue.length > 0) {
+      const lot = newestFirst ? queue[queue.length - 1] : queue[0];
+      const take = Math.min(lot.qty, pending);
+      if (lot.unitCost === null) incompleteCost = true;
+      cost += take * (lot.unitCost ?? 0);
+      lot.qty -= take;
+      pending -= take;
+      if (lot.qty <= 0) {
+        if (newestFirst) queue.pop();
+        else queue.shift();
+      }
+    }
+    if (pending > 0) incompleteCost = true;
+    return { cost, incompleteCost, unitsWithoutCost: pending };
+  };
+
+  const applyAdjustment = (a: Adjustment) => {
+    const qty = Number(a.quantity) || 0;
+    if (qty <= 0) return;
+    const isMistake = a.reason === 'error';
+    const { cost, incompleteCost, unitsWithoutCost } = removeUnits(String(a.product_id), qty, isMistake);
+    losses.push(
+      isMistake
+        ? { ...a, cost: 0, incompleteCost: false, unitsWithoutCost: 0 }
+        : { ...a, cost, incompleteCost, unitsWithoutCost }
+    );
+  };
+
+  const pendingAdjustments = [...adjustments].sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || a.id - b.id
+  );
+  let next = 0;
 
   for (const m of movements) {
+    const at = new Date(m.date).getTime();
+    while (next < pendingAdjustments.length && new Date(pendingAdjustments[next].created_at).getTime() < at) {
+      applyAdjustment(pendingAdjustments[next++]);
+    }
+
     const queue = (lots[m.product_id] ??= []);
     const qty = Number(m.quantity_changed) || 0;
 
@@ -75,24 +180,12 @@ export function computeSales(movements: Movement[]): Sale[] {
       continue;
     }
 
-    let pending = qty;
-    let cost = 0;
-    let incompleteCost = false;
-    while (pending > 0 && queue.length > 0) {
-      const lot = queue[0];
-      const take = Math.min(lot.qty, pending);
-      if (lot.unitCost === null) incompleteCost = true;
-      cost += take * (lot.unitCost ?? 0);
-      lot.qty -= take;
-      pending -= take;
-      if (lot.qty <= 0) queue.shift();
-    }
-    if (pending > 0) incompleteCost = true;
-
+    const { cost, incompleteCost } = removeUnits(String(m.product_id), qty, false);
     const revenue = Number(m.sale_price) || 0;
     sales.push({ ...m, revenue, cost, profit: revenue - cost, incompleteCost });
   }
-  return sales;
+  while (next < pendingAdjustments.length) applyAdjustment(pendingAdjustments[next++]);
+  return { sales, losses };
 }
 
 /** Mes local (AAAA-MM) de una fecha */
