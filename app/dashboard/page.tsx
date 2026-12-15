@@ -35,6 +35,9 @@ import {
   type ProductKind,
 } from '@/lib/productKinds';
 
+/** Valor de la opción del selector de ubicación que abre "Nueva ubicación" */
+const NEW_LOCATION_OPTION = '__nueva_ubicacion__';
+
 /** Presentaciones de perfume más comunes, en mililitros */
 const SIZE_OPTIONS_ML = [50, 60, 100, 125, 150, 200];
 const DEFAULT_SIZE_ML = 100;
@@ -1080,24 +1083,45 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Selector de Ubicación y Botón de Nueva Ubicación */}
+          {/* Selector de Ubicación; la última opción crea una nueva */}
           <div className="flex items-center gap-2 max-w-sm">
             <div className="relative flex-1 min-w-0">
-              <select
-                value={selectedLocationId}
-                onChange={(e) => selectLocation(e.target.value)}
-                disabled={locations.length === 0}
-                className="w-full appearance-none bg-zinc-900 border border-zinc-800 text-zinc-200 text-sm font-medium rounded-xl px-4 py-3 pr-10 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition cursor-pointer shadow-sm disabled:opacity-50"
+              <svg
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 stroke-current"
+                fill="none"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
               >
-                {locations.length === 0 ? (
-                  <option value="">Sin ubicaciones</option>
-                ) : (
-                  locations.map((loc) => (
-                    <option key={loc.id} value={loc.id} className="bg-zinc-900 text-zinc-200">
-                      {loc.name}
-                    </option>
-                  ))
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+              <select
+                aria-label="Ubicación"
+                value={locations.length === 0 ? '' : selectedLocationId}
+                onChange={(e) => {
+                  if (e.target.value === NEW_LOCATION_OPTION) {
+                    // El select es controlado: vuelve solo a la ubicación actual
+                    setNewLocationName('');
+                    setIsLocationModalOpen(true);
+                    return;
+                  }
+                  selectLocation(e.target.value);
+                }}
+                className="w-full appearance-none bg-zinc-900 border border-zinc-800 text-zinc-200 text-sm font-medium rounded-xl pl-10 pr-10 py-3 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition cursor-pointer shadow-sm"
+              >
+                {locations.length === 0 && (
+                  <option value="" disabled>
+                    Sin ubicaciones
+                  </option>
                 )}
+                {locations.map((loc) => (
+                  <option key={loc.id} value={loc.id} className="bg-zinc-900 text-zinc-200">
+                    {loc.name}
+                  </option>
+                ))}
+                <option value={NEW_LOCATION_OPTION} className="bg-zinc-900 text-emerald-400">
+                  ＋ Añadir ubicación…
+                </option>
               </select>
               <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3.5 text-zinc-400">
                 <svg className="w-4 h-4 fill-current" viewBox="0 0 20 20">
@@ -1109,21 +1133,6 @@ export default function DashboardPage() {
                 </svg>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setNewLocationName('');
-                setIsLocationModalOpen(true);
-              }}
-              title="Añadir nueva ubicación"
-              className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition active:scale-95 text-xs font-semibold shadow-sm shrink-0"
-            >
-              <svg className="w-4 h-4 text-emerald-400 stroke-current" fill="none" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4.5v15m7.5-7.5h-15" />
-              </svg>
-              <span>Nueva</span>
-            </button>
 
             <button
               type="button"
@@ -1255,6 +1264,8 @@ export default function DashboardPage() {
               onClick={() => {
                 setSearch('');
                 setBrandFilter('');
+                setKindFilter('');
+                setGenderFilter('');
               }}
               className="mt-3 text-sm text-emerald-400"
             >
