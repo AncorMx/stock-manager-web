@@ -1200,6 +1200,19 @@ export default function DashboardPage() {
         </Link>
         </div>
 
+        <Link
+          href="/history"
+          className="mb-5 -mt-2 flex items-center justify-between gap-3 px-4 py-3 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+        >
+          <span className="min-w-0 flex items-center gap-2.5 text-sm font-semibold text-zinc-200">
+            <svg className="w-4 h-4 shrink-0 text-zinc-400 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Historial de movimientos
+          </span>
+          <span className="shrink-0 text-xs text-zinc-500">Ver ›</span>
+        </Link>
+
         {/* Grid de Productos */}
         {isLoading && products.length === 0 ? (
           <div className={productsLayout}>
@@ -1255,9 +1268,15 @@ export default function DashboardPage() {
           </div>
         ) : (
           <section className={productsLayout}>
-            {visibleProducts.map((product) => {
+            {(() => {
+              // Primero lo que tiene stock en esta ubicación; dentro de cada grupo, por nombre
+              const sorted = visibleProducts
+                .map((p, i) => ({ p, i, inStock: getProductStock(p.id) > 0 }))
+                .sort((a, b) => Number(b.inStock) - Number(a.inStock) || a.i - b.i);
+              const firstOut = sorted.findIndex((x) => !x.inStock);
+              return sorted.map(({ p: product }, index) => {
               const stock = getProductStock(product.id);
-              const isOutOfStock = stock === 0;
+              const isOutOfStock = stock <= 0;
               const total = totalStock(product.id);
               // "Agotado" ya avisa cuando no queda nada; "Por pedir" marca lo que está por acabarse
               const lowStock = total > 0 && needsRestock(product, total);
@@ -1324,8 +1343,16 @@ export default function DashboardPage() {
               );
 
               return (
+                <React.Fragment key={product.id}>
+                {index === firstOut && firstOut > 0 && (
+                  <div className="col-span-full flex items-center gap-3 pt-2">
+                    <span className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                      Sin stock aquí · {sorted.length - firstOut}
+                    </span>
+                    <span className="flex-1 h-px bg-zinc-800" />
+                  </div>
+                )}
                 <article
-                  key={product.id}
                   onClick={() => {
                     setSelectedProductDetail(product);
                     setIsEditingInfo(false);
@@ -1336,18 +1363,25 @@ export default function DashboardPage() {
                     setRemoval(null);
                     setIsConfirmingDelete(false);
                   }}
-                  className={`min-w-0 bg-zinc-900 border border-zinc-800 rounded-2xl flex flex-col hover:border-zinc-700/80 transition-all duration-200 shadow-sm cursor-pointer hover:bg-zinc-900/90 group ${
+                  className={`min-w-0 border rounded-2xl flex flex-col transition-all duration-200 shadow-sm cursor-pointer group ${
                     isGrid ? 'overflow-hidden' : 'p-3'
+                  } ${
+                    isOutOfStock
+                      ? 'bg-zinc-900/40 border-zinc-800/60 hover:border-zinc-700/60'
+                      : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700/80 hover:bg-zinc-900/90'
                   }`}
                 >
                   {isGrid ? (
                     <div className="relative aspect-square bg-zinc-800/90 overflow-hidden">
-                      {photo}
+                      <div className={`w-full h-full ${isOutOfStock ? 'grayscale opacity-40' : ''}`}>{photo}</div>
                       <span
-                        className={`absolute top-2 left-2 px-2 py-1 rounded-lg bg-zinc-950/80 backdrop-blur-sm text-xs font-semibold leading-none ${
-                          isOutOfStock ? 'text-rose-300' : 'text-zinc-100'
+                        className={`absolute top-2 left-2 inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-bold leading-none ${
+                          isOutOfStock
+                            ? 'bg-zinc-950/80 text-zinc-400 backdrop-blur-sm'
+                            : 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/20'
                         }`}
                       >
+                        {!isOutOfStock && <span className="w-1.5 h-1.5 rounded-full bg-zinc-950" aria-hidden="true" />}
                         {isOutOfStock ? 'Agotado' : `${stock} en stock`}
                       </span>
                       {barcodeBadge}
@@ -1360,11 +1394,11 @@ export default function DashboardPage() {
                   ) : (
                     <div className="flex items-center gap-3">
                       <div className="relative flex-shrink-0 w-24 h-24 rounded-xl overflow-hidden bg-zinc-800/90 border border-zinc-700/60">
-                        {photo}
+                        <div className={`w-full h-full ${isOutOfStock ? 'grayscale opacity-40' : ''}`}>{photo}</div>
                         {barcodeBadge}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-semibold text-zinc-100 text-base leading-snug break-words line-clamp-2">
+                        <h3 className={`font-semibold text-base leading-snug break-words line-clamp-2 ${isOutOfStock ? 'text-zinc-400' : 'text-zinc-100'}`}>
                           {product.name}
                         </h3>
                         <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">{subtitle}</p>
@@ -1375,11 +1409,15 @@ export default function DashboardPage() {
                         )}
                       </div>
                       <div className="text-right flex-shrink-0">
-                        <p className={`text-2xl font-extrabold leading-none ${isOutOfStock ? 'text-rose-400' : 'text-zinc-100'}`}>
+                        <p className={`text-2xl font-extrabold leading-none ${isOutOfStock ? 'text-zinc-600' : 'text-emerald-400'}`}>
                           {stock}
                         </p>
-                        <span className={`text-xs font-medium block mt-1 ${isOutOfStock ? 'text-rose-400/80' : 'text-zinc-400'}`}>
-                          {isOutOfStock ? 'Agotado' : 'en stock'}
+                        <span
+                          className={`inline-block mt-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            isOutOfStock ? 'text-zinc-500' : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {isOutOfStock ? 'Agotado' : 'En stock'}
                         </span>
                       </div>
                     </div>
@@ -1388,7 +1426,7 @@ export default function DashboardPage() {
                   <div className={`flex flex-col flex-1 ${isGrid ? 'p-3' : 'pt-3'}`}>
                   {isGrid && (
                     <div className="mb-3">
-                      <h3 className="font-semibold text-zinc-100 text-sm leading-snug break-words line-clamp-2">
+                      <h3 className={`font-semibold text-sm leading-snug break-words line-clamp-2 ${isOutOfStock ? 'text-zinc-400' : 'text-zinc-100'}`}>
                         {product.name}
                       </h3>
                       <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">{subtitle}</p>
@@ -1412,15 +1450,19 @@ export default function DashboardPage() {
                         e.stopPropagation();
                         handleOpenTransaction(product, 'out');
                       }}
-                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all`}
+                      disabled={isOutOfStock}
+                      aria-label={isOutOfStock ? 'Vender (sin stock)' : 'Vender'}
+                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all disabled:opacity-30 disabled:pointer-events-none`}
                     >
                       {isGrid ? 'Vender' : '− Vender'}
                     </button>
                   </div>
                   </div>
                 </article>
+                </React.Fragment>
               );
-            })}
+              });
+            })()}
           </section>
         )}
       </main>
@@ -2102,6 +2144,14 @@ export default function DashboardPage() {
                 − Registrar Venta
               </button>
             </div>
+
+            <Link
+              href={`/history?product=${encodeURIComponent(selectedProductDetail.id)}`}
+              className="mb-4 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold bg-zinc-950/70 text-zinc-300 border border-zinc-800 hover:bg-zinc-900 transition"
+            >
+              <span>Ver historial de este producto</span>
+              <span className="text-zinc-500">›</span>
+            </Link>
 
             {/* Quitar unidades sin venderlas (errores, mermas, regalos) */}
             <div className="mb-4">

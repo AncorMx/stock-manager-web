@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export interface Movement {
   id: string;
   product_id: string;
+  location_id?: string | null;
   transaction_type: 'in' | 'out';
   quantity_changed: number;
   sale_price: number | null;
@@ -41,7 +42,7 @@ export async function loadMovements(supabase: SupabaseClient): Promise<Movement[
     const { data, error } = await supabase
       .from('transactions')
       .select(
-        'id, product_id, transaction_type, quantity_changed, sale_price, purchase_cost, date, cancelled_at, cancel_reason, products (name, description)'
+        'id, product_id, location_id, transaction_type, quantity_changed, sale_price, purchase_cost, date, cancelled_at, cancel_reason, products (name, description)'
       )
       .order('date', { ascending: true })
       .order('id', { ascending: true })
