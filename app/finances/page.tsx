@@ -329,7 +329,7 @@ export default function FinancesPage() {
                 Precio de venta total
                 <input
                   autoFocus
-                  type="number"
+                  type="text"
                   inputMode="decimal"
                   min="0"
                   step="0.01"

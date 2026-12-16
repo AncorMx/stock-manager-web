@@ -117,7 +117,18 @@ export function computeSales(movements: Movement[], adjustments: Adjustment[] = 
  * Recorre compras, ventas y salidas sin venta en orden de fecha.
  * Ventas y mermas toman las unidades más antiguas; un "error" deshace la entrada más reciente.
  */
-export function computeFifo(movements: Movement[], adjustments: Adjustment[] = []): { sales: Sale[]; losses: Loss[] } {
+/** Lo que costaron, según tus entradas, las unidades que siguen en stock de un producto */
+export interface StockCost {
+  /** Unidades que quedan de entradas con costo */
+  units: number;
+  /** Suma de lo que pagaste por esas unidades */
+  cost: number;
+}
+
+export function computeFifo(
+  movements: Movement[],
+  adjustments: Adjustment[] = []
+): { sales: Sale[]; losses: Loss[]; stockCost: Map<string, StockCost> } {
   const lots: Record<string, { qty: number; unitCost: number | null }[]> = {};
   const sales: Sale[] = [];
   const losses: Loss[] = [];
@@ -186,7 +197,19 @@ export function computeFifo(movements: Movement[], adjustments: Adjustment[] = [
     sales.push({ ...m, revenue, cost, profit: revenue - cost, incompleteCost });
   }
   while (next < pendingAdjustments.length) applyAdjustment(pendingAdjustments[next++]);
-  return { sales, losses };
+
+  // Lotes que quedan: el costo real de lo que tienes en stock
+  const stockCost = new Map<string, StockCost>();
+  for (const [productId, queue] of Object.entries(lots)) {
+    const left = { units: 0, cost: 0 };
+    for (const lot of queue) {
+      if (lot.qty <= 0 || lot.unitCost === null) continue;
+      left.units += lot.qty;
+      left.cost += lot.qty * lot.unitCost;
+    }
+    if (left.units > 0) stockCost.set(String(productId), left);
+  }
+  return { sales, losses, stockCost };
 }
 
 /** Mes local (AAAA-MM) de una fecha */
@@ -241,8 +264,9 @@ export function formatMonth(month: string): string {
 
 /** Convierte el texto de un campo en importe; null si está vacío o no es válido */
 export function parseMoney(text: string): number | null {
-  if (text.trim() === '') return null;
-  const value = Number(text);
+  const clean = text.trim().replace(/\s/g, '').replace(',', '.');
+  if (clean === '') return null;
+  const value = Number(clean);
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 

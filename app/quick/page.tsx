@@ -149,7 +149,7 @@ export default function QuickPage() {
   const catalogUnit = useCallback(
     (p: Product, m: Mode) => {
       const unit = unitAmount(p, m);
-      return unit == null ? '' : String(Number(unit));
+      return unit == null || !(Number(unit) > 0) ? '' : String(Number(unit));
     },
     [unitAmount]
   );
@@ -576,7 +576,7 @@ export default function QuickPage() {
                               <span className="sr-only">{isSale ? 'Precio por unidad' : 'Costo por unidad'}</span>
                               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none">$</span>
                               <input
-                                type="number"
+                                type="text"
                                 inputMode="decimal"
                                 min="0"
                                 step="0.01"
@@ -743,7 +743,7 @@ export default function QuickPage() {
                   <label className="text-xs font-semibold text-zinc-300">
                     Costo por unidad
                     <input
-                      type="number"
+                      type="text"
                       inputMode="decimal"
                       min="0"
                       step="0.01"
@@ -756,7 +756,7 @@ export default function QuickPage() {
                   <label className="text-xs font-semibold text-zinc-300">
                     Precio de venta
                     <input
-                      type="number"
+                      type="text"
                       inputMode="decimal"
                       min="0"
                       step="0.01"

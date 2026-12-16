@@ -1,4 +1,4 @@
-import type { Sale } from '@/lib/finance';
+import type { Sale, StockCost } from '@/lib/finance';
 
 export interface BizProduct {
   id: string;
@@ -45,12 +45,34 @@ export interface StockValue {
   /** Unidades de productos sin costo o sin precio registrado */
   unitsWithoutCost: number;
   unitsWithoutPrice: number;
+  /** Unidades sin entradas con costo: se valoran con el costo de su ficha */
+  unitsCatalogCost: number;
+  /** Ganancia si vendes todo, contando solo unidades con costo y precio */
+  profit: number;
 }
 
-const emptyValue = (): StockValue => ({ units: 0, atCost: 0, atPrice: 0, unitsWithoutCost: 0, unitsWithoutPrice: 0 });
+const emptyValue = (): StockValue => ({
+  units: 0,
+  atCost: 0,
+  atPrice: 0,
+  unitsWithoutCost: 0,
+  unitsWithoutPrice: 0,
+  unitsCatalogCost: 0,
+  profit: 0,
+});
 
-/** Valor del inventario (costo y precio de catálogo × unidades), total y por ubicación */
-export function inventoryValue(products: BizProduct[], stock: StockRow[]) {
+/**
+ * Costo por unidad de lo que tienes en stock: el promedio de lo que pagaste en tus entradas
+ * (las unidades que quedan). Si un producto no tiene entradas con costo, se usa el de su ficha.
+ */
+export function unitCostOf(product: BizProduct, stockCost?: Map<string, StockCost>): number | null {
+  const real = stockCost?.get(String(product.id));
+  if (real && real.units > 0) return real.cost / real.units;
+  return num(product.unit_cost);
+}
+
+/** Valor del inventario (costo de tus entradas y precio de venta × unidades), total y por ubicación */
+export function inventoryValue(products: BizProduct[], stock: StockRow[], stockCost?: Map<string, StockCost>) {
   const byId = new Map(products.filter((p) => !p.archived_at).map((p) => [String(p.id), p]));
   const total = emptyValue();
   const byLocation = new Map<string, StockValue>();
@@ -60,14 +82,17 @@ export function inventoryValue(products: BizProduct[], stock: StockRow[]) {
     if (!p || qty <= 0) continue;
     const loc = byLocation.get(String(s.location_id)) ?? emptyValue();
     byLocation.set(String(s.location_id), loc);
-    const cost = num(p.unit_cost);
+    const cost = unitCostOf(p, stockCost);
     const price = num(p.unit_price);
+    const fromCatalog = cost !== null && !((stockCost?.get(String(p.id))?.units ?? 0) > 0);
     for (const v of [total, loc]) {
       v.units += qty;
+      if (fromCatalog) v.unitsCatalogCost += qty;
       if (cost === null) v.unitsWithoutCost += qty;
       else v.atCost += cost * qty;
       if (price === null) v.unitsWithoutPrice += qty;
       else v.atPrice += price * qty;
+      if (cost !== null && price !== null) v.profit += (price - cost) * qty;
     }
   }
   return { total, byLocation };
@@ -120,7 +145,8 @@ export function idleProducts(
   sales: Sale[],
   firstEntry: Map<string, Date>,
   minDays: number,
-  today = new Date()
+  today = new Date(),
+  stockCost?: Map<string, StockCost>
 ): IdleRow[] {
   const lastSale = new Map<string, Date>();
   for (const s of sales) {
@@ -138,7 +164,7 @@ export function idleProducts(
     const since = last ?? firstEntry.get(String(p.id)) ?? (p.created_at ? new Date(p.created_at) : today);
     const days = Math.floor((today.getTime() - since.getTime()) / 86_400_000);
     if (days < minDays) continue;
-    const cost = num(p.unit_cost);
+    const cost = unitCostOf(p, stockCost);
     rows.push({ product: p, stock, value: cost === null ? null : cost * stock, lastSale: last, since, days });
   }
   return rows.sort((a, b) => (b.value ?? 0) - (a.value ?? 0) || b.days - a.days);

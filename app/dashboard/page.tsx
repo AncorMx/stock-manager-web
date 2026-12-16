@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation';
 import type { User } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/client';
 import {
-  computeSales,
+  computeFifo,
+  type StockCost,
   errorText,
   formatMoney,
   formatMonth,
@@ -188,8 +189,8 @@ export default function DashboardPage() {
   const [newProductGender, setNewProductGender] = useState<Gender | ''>('');
   const [barcodeTarget, setBarcodeTarget] = useState<'newProductBarcode' | 'editBarcode' | null>(null);
   const [newProductLocationId, setNewProductLocationId] = useState('');
-  const [newProductCost, setNewProductCost] = useState('0');
-  const [newProductPrice, setNewProductPrice] = useState('0');
+  const [newProductCost, setNewProductCost] = useState('');
+  const [newProductPrice, setNewProductPrice] = useState('');
   const [newProductStock, setNewProductStock] = useState<number>(0);
   const [newProductFile, setNewProductFile] = useState<File | null>(null);
   const [newProductPreview, setNewProductPreview] = useState<string | null>(null);
@@ -302,12 +303,14 @@ export default function DashboardPage() {
     ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
     : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
 
-  // Ganancia bruta del mes en curso
+  // Ganancia bruta del mes en curso y costo real de lo que hay en stock
+  const [stockCost, setStockCost] = useState<Map<string, StockCost> | undefined>(undefined);
   const refreshSummary = useCallback(async () => {
     try {
       const [moves, adjustments] = await Promise.all([loadMovements(supabase), loadAdjustments(supabase)]);
-      const sales = computeSales(moves, adjustments);
+      const { sales, stockCost: cost } = computeFifo(moves, adjustments);
       setMonthSummary(summarize(monthOf(new Date()), sales));
+      setStockCost(cost);
       setSummaryFailed(false);
     } catch (err: unknown) {
       console.error('Error al calcular la ganancia:', err);
@@ -427,7 +430,7 @@ export default function DashboardPage() {
     () => products.filter((p) => needsRestock(p, stockTotals.get(String(p.id)) ?? 0)).length,
     [products, stockTotals]
   );
-  const stockValue = useMemo(() => inventoryValue(products, allStock).total, [products, allStock]);
+  const stockValue = useMemo(() => inventoryValue(products, allStock, stockCost).total, [products, allStock, stockCost]);
 
   /** Texto del stock mínimo: vacío = sin aviso; si no, entero de 0 a 9999 */
   const parseMinStock = (text: string): number | null | undefined => {
@@ -540,7 +543,7 @@ export default function DashboardPage() {
   // Importe total sugerido según el precio o el costo por unidad
   const suggestedAmount = (product: Product, type: 'in' | 'out', units: number): string => {
     const unit = type === 'in' ? product.unit_cost : product.unit_price;
-    return unit === null || unit === undefined ? '' : String(Math.round(Number(unit) * units * 100) / 100);
+    return unit === null || unit === undefined || !(Number(unit) > 0) ? '' : String(Math.round(Number(unit) * units * 100) / 100);
   };
 
   // Abrir Bottom Sheet
@@ -802,8 +805,8 @@ export default function DashboardPage() {
     setNewProductPreview(null);
     setNewProductSource(null);
     setNewProductStock(0);
-    setNewProductCost(copy?.unit_cost != null ? String(copy.unit_cost) : '0');
-    setNewProductPrice(copy?.unit_price != null ? String(copy.unit_price) : '0');
+    setNewProductCost(copy?.unit_cost != null ? String(copy.unit_cost) : '');
+    setNewProductPrice(copy?.unit_price != null ? String(copy.unit_price) : '');
     // El código de barras es de cada perfume: no se copia
     setNewProductBarcode('');
     setNewProductSize(copy?.size_ml ?? DEFAULT_SIZE_ML);
@@ -1591,7 +1594,8 @@ export default function DashboardPage() {
               </button>
 
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 min="1"
                 value={quantity}
                 onChange={(e) => changeQuantity(Math.max(1, parseInt(e.target.value) || 1))}
@@ -1619,7 +1623,8 @@ export default function DashboardPage() {
                   $
                 </span>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   step="0.01"
                   min="0"
                   placeholder={
@@ -1816,7 +1821,7 @@ export default function DashboardPage() {
                     <label htmlFor="editMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
                     <input
                       id="editMinStock-input"
-                      type="number"
+                      type="text"
                       inputMode="numeric"
                       min="0"
                       max="9999"
@@ -1860,7 +1865,7 @@ export default function DashboardPage() {
                     <label className="block text-xs font-semibold text-zinc-300">
                       Costo por unidad
                       <input
-                        type="number"
+                        type="text"
                         inputMode="decimal"
                         min="0"
                         step="0.01"
@@ -1874,7 +1879,7 @@ export default function DashboardPage() {
                     <label className="block text-xs font-semibold text-zinc-300">
                       Precio de venta
                       <input
-                        type="number"
+                        type="text"
                         inputMode="decimal"
                         min="0"
                         step="0.01"
@@ -2080,7 +2085,7 @@ export default function DashboardPage() {
                           <label className="text-xs font-semibold text-zinc-300">
                             Unidades
                             <input
-                              type="number"
+                              type="text"
                               inputMode="numeric"
                               min="1"
                               max={stockAt(selectedProductDetail.id, transfer.from)}
@@ -2227,7 +2232,7 @@ export default function DashboardPage() {
                     <label className="text-xs font-semibold text-zinc-300">
                       Unidades
                       <input
-                        type="number"
+                        type="text"
                         inputMode="numeric"
                         min="1"
                         max={stockAt(selectedProductDetail.id, removal.location)}
@@ -2406,7 +2411,7 @@ export default function DashboardPage() {
                 <label htmlFor="newProductMinStock-input" className="block text-xs font-semibold text-zinc-300 mb-1.5">Avisar cuando queden (opcional)</label>
                 <input
                   id="newProductMinStock-input"
-                  type="number"
+                  type="text"
                   inputMode="numeric"
                   min="0"
                   max="9999"
@@ -2535,7 +2540,7 @@ export default function DashboardPage() {
                 <label className="block text-xs font-semibold text-zinc-300">
                   Costo por unidad
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
                     min="0"
                     step="0.01"
@@ -2551,7 +2556,7 @@ export default function DashboardPage() {
                 <label className="block text-xs font-semibold text-zinc-300">
                   Precio de venta
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
                     min="0"
                     step="0.01"
@@ -2569,7 +2574,8 @@ export default function DashboardPage() {
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Stock Inicial</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   min="0"
                   required
                   placeholder="0"

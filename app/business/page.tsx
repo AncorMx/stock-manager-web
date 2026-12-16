@@ -143,7 +143,7 @@ export default function BusinessPage() {
   const describe = (p: BizProduct) =>
     productSubtitle(p, brandName(p.brand_id));
 
-  const { sales, losses } = useMemo(() => computeFifo(movements, adjustments), [movements, adjustments]);
+  const { sales, losses, stockCost } = useMemo(() => computeFifo(movements, adjustments), [movements, adjustments]);
   // Unidades sin compra registrada se valoran al costo del catálogo
   const lossValue = useCallback(
     (l: Loss) => {
@@ -158,7 +158,7 @@ export default function BusinessPage() {
     return losses.filter((l) => !start || new Date(l.created_at) >= start).reduce((acc, l) => acc + lossValue(l), 0);
   }, [losses, lossValue]);
   const totals = useMemo(() => totalsByProduct(stock), [stock]);
-  const value = useMemo(() => inventoryValue(products, stock), [products, stock]);
+  const value = useMemo(() => inventoryValue(products, stock, stockCost), [products, stock, stockCost]);
 
   const restock = useMemo(
     () =>
@@ -198,8 +198,8 @@ export default function BusinessPage() {
     return map;
   }, [movements]);
   const idle = useMemo(
-    () => idleProducts(products, totals, sales, firstEntry, idleDays),
-    [products, totals, sales, firstEntry, idleDays]
+    () => idleProducts(products, totals, sales, firstEntry, idleDays, new Date(), stockCost),
+    [products, totals, sales, firstEntry, idleDays, stockCost]
   );
   const idleValue = idle.reduce((acc, r) => acc + (r.value ?? 0), 0);
 
@@ -237,25 +237,29 @@ export default function BusinessPage() {
             <h2 className="text-sm font-bold text-zinc-300 mb-3">Valor del inventario</h2>
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
               <div className={cardClass}>
-                <p className="text-xs text-zinc-400">Invertido (a costo)</p>
+                <p className="text-xs text-zinc-400">Invertido</p>
                 <p className="text-lg sm:text-2xl font-bold mt-1 break-words">{formatMoney(value.total.atCost)}</p>
-                <p className="text-xs text-zinc-500 mt-1">{plural(value.total.units, 'unidad', 'unidades')}</p>
+                <p className="text-xs text-zinc-500 mt-1">
+                  {plural(value.total.units, 'unidad', 'unidades')} · lo que pagaste
+                </p>
               </div>
               <div className={cardClass}>
-                <p className="text-xs text-zinc-400">Vendido todo (a precio)</p>
+                <p className="text-xs text-zinc-400">Si vendes todo</p>
                 <p className="text-lg sm:text-2xl font-bold mt-1 break-words">{formatMoney(value.total.atPrice)}</p>
-                <p className="text-xs text-zinc-500 mt-1">Precio de catálogo</p>
+                <p className="text-xs text-zinc-500 mt-1">A tu precio de venta</p>
               </div>
               <div className={`${cardClass} col-span-2 lg:col-span-2`}>
                 <p className="text-xs text-zinc-400">Ganancia si vendes todo</p>
                 <p
                   className={`text-lg sm:text-2xl font-bold mt-1 break-words ${
-                    value.total.atPrice - value.total.atCost >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    value.total.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
-                  {formatMoney(value.total.atPrice - value.total.atCost)}
+                  {formatMoney(value.total.profit)}
                 </p>
-                <p className="text-xs text-zinc-500 mt-1">Precio menos costo de lo que tienes en stock</p>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Precio de venta menos lo que pagaste, solo de lo que tiene los dos
+                </p>
               </div>
             </section>
             {(value.total.unitsWithoutCost > 0 || value.total.unitsWithoutPrice > 0) && (
@@ -265,6 +269,12 @@ export default function BusinessPage() {
                 {value.total.unitsWithoutPrice > 0 &&
                   `${plural(value.total.unitsWithoutPrice, 'unidad no tiene', 'unidades no tienen')} precio. `}
                 No se cuentan en estos totales: agrégalos al editar el producto.
+              </p>
+            )}
+            {value.total.unitsCatalogCost > 0 && (
+              <p className="mb-3 p-3 rounded-xl border border-zinc-800 bg-zinc-900 text-xs text-zinc-400">
+                {plural(value.total.unitsCatalogCost, 'unidad no tiene', 'unidades no tienen')} una entrada con costo
+                registrada; para esas se usa el costo de la ficha del producto.
               </p>
             )}
             {locationsWithStock.length > 1 && (
