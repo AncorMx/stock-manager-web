@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/utils/supabase/client';
 import { errorText, formatMoney, parseMoney } from '@/lib/finance';
-import BarcodeScanner from '@/app/components/BarcodeScanner';
+import BarcodeScanner, { type ScanFeedback } from '@/app/components/BarcodeScanner';
+import { productSubtitle } from '@/lib/productKinds';
 import BrandSelect, { type Brand } from '@/app/dashboard/BrandSelect';
 
 const supabase = createClient();
@@ -19,14 +20,32 @@ interface Product {
   brand_id: string | null;
   unit_cost: number | null;
   unit_price: number | null;
+  image_url?: string | null;
+  size_ml?: number | null;
+  kind?: string | null;
+  gender?: string | null;
 }
 
+/** Unidades de un producto al mismo precio por unidad */
+interface Part {
+  quantity: number;
+  /** Costo (al recibir) o precio (al vender) por unidad, tal como se escribe */
+  unit: string;
+}
+
+/** Un producto de la lista; se puede dividir en partes con precios distintos */
 interface Line {
   product: Product;
-  quantity: number;
-  total: string;
-  edited: boolean;
+  parts: Part[];
 }
+
+const lineQty = (l: Line) => l.parts.reduce((acc, p) => acc + p.quantity, 0);
+/** Importe de una parte, redondeado a centavos; null si falta el precio */
+const partTotal = (p: Part): number | null => {
+  const unit = parseMoney(p.unit);
+  return unit === null ? null : Math.round(unit * p.quantity * 100) / 100;
+};
+const lineTotal = (l: Line) => l.parts.reduce((acc, p) => acc + (partTotal(p) ?? 0), 0);
 
 const inputClass =
   'w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700';
@@ -45,7 +64,7 @@ export default function QuickPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [isScanning, setIsScanning] = useState(false);
-  const [scanStatus, setScanStatus] = useState('');
+  const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
@@ -67,7 +86,7 @@ export default function QuickPage() {
         supabase.from('locations').select('id, name').order('name'),
         supabase
           .from('products')
-          .select('id, name, barcode, brand_id, unit_cost, unit_price')
+          .select('id, name, barcode, brand_id, unit_cost, unit_price, image_url, size_ml, kind, gender')
           .is('archived_at', null)
           .order('name'),
         supabase.from('brands').select('id, name').order('name'),
@@ -125,10 +144,11 @@ export default function QuickPage() {
     (p: Product, m: Mode) => (m === 'in' ? p.unit_cost : p.unit_price),
     []
   );
-  const suggested = useCallback(
-    (p: Product, qty: number, m: Mode) => {
+  /** Precio por unidad del catálogo, como texto para el campo */
+  const catalogUnit = useCallback(
+    (p: Product, m: Mode) => {
       const unit = unitAmount(p, m);
-      return unit == null ? '' : String(Math.round(Number(unit) * qty * 100) / 100);
+      return unit == null ? '' : String(Number(unit));
     },
     [unitAmount]
   );
@@ -139,24 +159,49 @@ export default function QuickPage() {
       setLines((prev) => {
         const found = prev.find((l) => l.product.id === product.id);
         if (found) {
+          // Cada lectura suma a la última parte (la que se está llenando)
           return prev.map((l) => {
             if (l !== found) return l;
-            const quantity = l.quantity + 1;
-            return { ...l, quantity, total: l.edited ? l.total : suggested(product, quantity, mode) };
+            const parts = l.parts.map((p, i) => (i === l.parts.length - 1 ? { ...p, quantity: p.quantity + 1 } : p));
+            return { ...l, parts };
           });
         }
-        return [...prev, { product, quantity: 1, total: suggested(product, 1, mode), edited: false }];
+        return [...prev, { product, parts: [{ quantity: 1, unit: catalogUnit(product, mode) }] }];
       });
     },
-    [mode, suggested]
+    [mode, catalogUnit]
   );
+
+  // La lista más reciente, para contar bien aunque lleguen dos lecturas seguidas
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
 
   const handleCode = (code: string) => {
     const product = products.find((p) => p.barcode === code);
     if (product) {
+      const current = linesRef.current;
+      const existing = current.find((l) => l.product.id === product.id);
+      const count = (existing ? lineQty(existing) : 0) + 1;
+      const units = current.reduce((acc, l) => acc + lineQty(l), 0) + 1;
+      linesRef.current = existing
+        ? current.map((l) =>
+            l === existing
+              ? { ...l, parts: l.parts.map((p, i) => (i === l.parts.length - 1 ? { ...p, quantity: p.quantity + 1 } : p)) }
+              : l
+          )
+        : [...current, { product, parts: [{ quantity: 1, unit: '' }] }];
       addProduct(product);
-      const count = (lines.find((l) => l.product.id === product.id)?.quantity ?? 0) + 1;
-      setScanStatus(`Agregado: ${product.name}${count > 1 ? ` (×${count})` : ''}`);
+      const available = stock[product.id] ?? 0;
+      setScanFeedback({
+        id: Date.now(),
+        title: product.name,
+        subtitle: productSubtitle(product, brandName(product.brand_id)),
+        imageUrl: product.image_url,
+        count,
+        tone: mode === 'out' ? 'sale' : 'in',
+        summary: `${units} ${units === 1 ? 'producto' : 'productos'} en ${mode === 'out' ? 'el carrito' : 'la lista'}`,
+        warning: mode === 'out' && count > available ? `Solo hay ${available} en stock aquí` : null,
+      });
       return;
     }
     // Código desconocido: se cierra la cámara para registrarlo
@@ -177,15 +222,52 @@ export default function QuickPage() {
     setMode(next);
   };
 
-  const updateLine = (id: string, change: Partial<Line>) =>
-    setLines((prev) =>
-      prev.map((l) => {
-        if (l.product.id !== id) return l;
-        const next = { ...l, ...change };
-        if (change.quantity !== undefined && !next.edited) next.total = suggested(l.product, change.quantity, mode);
-        return next;
+  const changeLine = (id: string, change: (parts: Part[]) => Part[]) =>
+    setLines((prev) => prev.map((l) => (l.product.id === id ? { ...l, parts: change(l.parts) } : l)));
+
+  const updatePart = (id: string, index: number, change: Partial<Part>) =>
+    changeLine(id, (parts) => parts.map((p, i) => (i === index ? { ...p, ...change } : p)));
+
+  /**
+   * En la primera parte, + y − cambian cuántas unidades hay.
+   * En una parte extra, mueven unidades desde/hacia la primera: el total escaneado no cambia.
+   */
+  const increasePart = (id: string, index: number) =>
+    changeLine(id, (parts) =>
+      parts.map((p, i) => {
+        if (i === index) return { ...p, quantity: p.quantity + 1 };
+        if (index > 0 && i === 0 && p.quantity > 1) return { ...p, quantity: p.quantity - 1 };
+        return p;
       })
     );
+
+  const decreasePart = (id: string, index: number) =>
+    changeLine(id, (parts) => {
+      if (index === 0) {
+        return parts[0].quantity > 1 ? parts.map((p, i) => (i === 0 ? { ...p, quantity: p.quantity - 1 } : p)) : parts;
+      }
+      const back = parts.map((p, i) => (i === 0 ? { ...p, quantity: p.quantity + 1 } : i === index ? { ...p, quantity: p.quantity - 1 } : p));
+      return back.filter((p) => p.quantity > 0);
+    });
+
+  /** Dividir: pasa una unidad a una parte nueva con otro precio */
+  const splitLine = (id: string) =>
+    changeLine(id, (parts) => {
+      // La unidad sale de la primera parte (o de otra que tenga más de una)
+      const from = parts[0].quantity > 1 ? 0 : parts.findIndex((p) => p.quantity > 1);
+      const moved = from === -1 ? parts : parts.map((p, i) => (i === from ? { ...p, quantity: p.quantity - 1 } : p));
+      return [...moved, { quantity: 1, unit: '' }];
+    });
+
+  /** Quitar una parte extra: sus unidades vuelven a la parte de arriba */
+  const mergePart = (id: string, index: number) =>
+    changeLine(id, (parts) => {
+      if (index === 0 || parts.length < 2) return parts;
+      const target = index - 1;
+      return parts
+        .map((p, i) => (i === target ? { ...p, quantity: p.quantity + parts[index].quantity } : p))
+        .filter((_, i) => i !== index);
+    });
 
   const assignCode = async (product: Product) => {
     if (!unknownCode) return;
@@ -195,7 +277,7 @@ export default function QuickPage() {
         .from('products')
         .update({ barcode: unknownCode })
         .eq('id', product.id)
-        .select('id, name, barcode, brand_id, unit_cost, unit_price');
+        .select('id, name, barcode, brand_id, unit_cost, unit_price, image_url, size_ml, kind, gender');
       if (error) throw error.code === '23505' ? new Error('Ese código ya pertenece a otro producto.') : error;
       if (!data?.length) throw new Error('No se guardó el código. Actualiza la página.');
       const updated = data[0] as Product;
@@ -245,8 +327,11 @@ export default function QuickPage() {
   };
 
   const confirmAll = async () => {
-    const items = lines.map((l) => ({ product: l.product.id, quantity: l.quantity, total: parseMoney(l.total) }));
-    const missing = lines.find((_, i) => items[i].total === null);
+    // Cada parte se guarda como una entrada o venta propia, con su precio
+    const items = lines.flatMap((l) =>
+      l.parts.map((p) => ({ product: l.product.id, quantity: p.quantity, total: partTotal(p) }))
+    );
+    const missing = lines.find((l) => l.parts.some((p) => partTotal(p) === null));
     if (missing) {
       setMessage({
         text: `Falta el ${mode === 'out' ? 'precio de venta' : 'costo'} de ${missing.product.name}.`,
@@ -259,7 +344,7 @@ export default function QuickPage() {
       setMessage(null);
       const { error } = await supabase.rpc('register_movements', { p_location: locationId, p_type: mode, p_items: items });
       if (error) throw error;
-      const units = lines.reduce((acc, l) => acc + l.quantity, 0);
+      const units = lines.reduce((acc, l) => acc + lineQty(l), 0);
       const amount = items.reduce((acc, i) => acc + (i.total ?? 0), 0);
       setMessage({
         text: `${mode === 'out' ? 'Venta registrada' : 'Entrada registrada'}: ${units} ${
@@ -297,8 +382,8 @@ export default function QuickPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignSearch, products, brands]);
 
-  const total = lines.reduce((acc, l) => acc + (parseMoney(l.total) ?? 0), 0);
-  const units = lines.reduce((acc, l) => acc + l.quantity, 0);
+  const total = lines.reduce((acc, l) => acc + lineTotal(l), 0);
+  const units = lines.reduce((acc, l) => acc + lineQty(l), 0);
   const isSale = mode === 'out';
 
   return (
@@ -355,7 +440,7 @@ export default function QuickPage() {
           type="button"
           disabled={!locationId}
           onClick={() => {
-            setScanStatus('');
+            setScanFeedback(null);
             setIsScanning(true);
           }}
           className="w-full py-4 rounded-2xl bg-zinc-100 text-zinc-950 font-bold flex items-center justify-center gap-2 disabled:opacity-50"
@@ -424,11 +509,21 @@ export default function QuickPage() {
             <ul className="divide-y divide-zinc-800/70">
               {lines.map((l) => {
                 const available = stock[l.product.id] ?? 0;
-                const short = isSale && l.quantity > available;
+                const qty = lineQty(l);
+                const short = isSale && qty > available;
+                const isSplit = l.parts.length > 1;
                 return (
                   <li key={l.product.id} className="p-4 space-y-3">
                     <div className="flex justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="w-12 h-12 shrink-0 rounded-xl overflow-hidden bg-zinc-800 border border-zinc-700/60 flex items-center justify-center">
+                        {l.product.image_url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={l.product.image_url} alt="" className="w-full h-full object-cover" loading="lazy" />
+                        ) : (
+                          <span className="text-[10px] font-bold text-zinc-400">{l.product.name.slice(0, 2).toUpperCase()}</span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
                         <p className="font-semibold break-words">{l.product.name}</p>
                         <p className={`text-xs mt-0.5 ${short ? 'text-rose-400' : 'text-zinc-500'}`}>
                           {brandName(l.product.brand_id) ?? 'Sin marca'} · {available} en stock
@@ -444,42 +539,89 @@ export default function QuickPage() {
                         Quitar
                       </button>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl">
-                        <button
-                          type="button"
-                          aria-label="Restar uno"
-                          onClick={() => updateLine(l.product.id, { quantity: Math.max(1, l.quantity - 1) })}
-                          className="w-11 h-11 text-xl"
-                        >
-                          −
-                        </button>
-                        <span className="w-8 text-center font-bold" aria-label="Cantidad">
-                          {l.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Sumar uno"
-                          onClick={() => updateLine(l.product.id, { quantity: l.quantity + 1 })}
-                          className="w-11 h-11 text-xl"
-                        >
-                          +
-                        </button>
+                    <div className="space-y-2">
+                      <div className="flex gap-2 text-[11px] font-semibold text-zinc-500">
+                        <span className="w-[8.25rem] shrink-0">Unidades</span>
+                        <span className="flex-1">{isSale ? 'Precio por unidad' : 'Costo por unidad'}</span>
                       </div>
-                      <label className="flex-1 min-w-0 relative">
-                        <span className="sr-only">{isSale ? 'Precio de venta total' : 'Costo total'}</span>
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none">$</span>
-                        <input
-                          type="number"
-                          inputMode="decimal"
-                          min="0"
-                          step="0.01"
-                          placeholder={isSale ? 'Precio total' : 'Costo total'}
-                          value={l.total}
-                          onChange={(e) => updateLine(l.product.id, { total: e.target.value, edited: true })}
-                          className={`${inputClass} pl-7`}
-                        />
-                      </label>
+                      {l.parts.map((part, index) => {
+                        const amount = partTotal(part);
+                        return (
+                          <div key={index} className="flex items-center gap-2">
+                            <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl shrink-0">
+                              <button
+                                type="button"
+                                aria-label="Restar uno"
+                                disabled={index === 0 && part.quantity <= 1}
+                                onClick={() => decreasePart(l.product.id, index)}
+                                className="w-11 h-11 text-xl disabled:opacity-30"
+                              >
+                                −
+                              </button>
+                              <span className="w-8 text-center font-bold" aria-label="Cantidad">
+                                {part.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Sumar uno"
+                                onClick={() => increasePart(l.product.id, index)}
+                                className="w-11 h-11 text-xl"
+                              >
+                                +
+                              </button>
+                            </div>
+                            <label className="flex-1 min-w-0 relative">
+                              <span className="sr-only">{isSale ? 'Precio por unidad' : 'Costo por unidad'}</span>
+                              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none">$</span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min="0"
+                                step="0.01"
+                                placeholder="c/u"
+                                value={part.unit}
+                                autoFocus={isSplit && index === l.parts.length - 1 && part.unit === ''}
+                                onChange={(e) => updatePart(l.product.id, index, { unit: e.target.value })}
+                                className={`${inputClass} pl-7 pr-10 ${amount === null ? 'border-amber-500/50' : ''}`}
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 pointer-events-none">c/u</span>
+                            </label>
+                            {isSplit && index > 0 && (
+                              <button
+                                type="button"
+                                aria-label="Quitar esta división"
+                                onClick={() => mergePart(l.product.id, index)}
+                                className="w-8 h-11 shrink-0 text-zinc-500 hover:text-rose-400"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => splitLine(l.product.id)}
+                          className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+                        >
+                          ＋ Otro {isSale ? 'precio' : 'costo'}
+                        </button>
+                        <span className="text-sm text-zinc-400 text-right">
+                          {qty} {qty === 1 ? 'ud.' : 'uds.'} ={' '}
+                          <b className="text-zinc-100">
+                            {l.parts.some((p) => partTotal(p) === null) ? 'falta precio' : formatMoney(lineTotal(l))}
+                          </b>
+                        </span>
+                      </div>
+                      {isSplit && (
+                        <p className="text-[11px] text-zinc-500">
+                          Los + y − de abajo pasan unidades desde el primer {isSale ? 'precio' : 'costo'}.{' '}
+                          {l.parts
+                            .map((p) => `${p.quantity} a ${parseMoney(p.unit) === null ? '¿?' : formatMoney(parseMoney(p.unit)!)}`)
+                            .join(' + ')}
+                        </p>
+                      )}
                     </div>
                   </li>
                 );
@@ -516,7 +658,7 @@ export default function QuickPage() {
       </main>
 
       {isScanning && (
-        <BarcodeScanner continuous onDetected={handleCode} onClose={() => setIsScanning(false)} status={scanStatus} />
+        <BarcodeScanner continuous onDetected={handleCode} onClose={() => setIsScanning(false)} feedback={scanFeedback} />
       )}
 
       {unknownCode && (

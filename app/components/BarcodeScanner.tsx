@@ -4,14 +4,30 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { IScannerControls } from '@zxing/browser';
 import { normalizeBarcode } from '@/lib/barcode';
 
+/** Lo que se muestra al reconocer un producto en el escaneo continuo */
+export interface ScanFeedback {
+  /** Cambia en cada escaneo para repetir la animación aunque sea el mismo producto */
+  id: number;
+  title: string;
+  subtitle?: string;
+  imageUrl?: string | null;
+  /** Unidades de este producto que ya hay en la lista, contando esta */
+  count: number;
+  tone: 'sale' | 'in';
+  /** Resumen de la lista, por ejemplo "5 productos en el carrito" */
+  summary?: string;
+  /** Aviso, por ejemplo cuando no alcanza el stock */
+  warning?: string | null;
+}
+
 interface Props {
   /** Se llama con cada código distinto detectado */
   onDetected: (code: string) => void;
   onClose: () => void;
   /** Escaneo continuo (lista) o de un solo código */
   continuous?: boolean;
-  /** Texto bajo la imagen, por ejemplo el último producto agregado */
-  status?: string;
+  /** Último producto agregado, para confirmarlo en pantalla */
+  feedback?: ScanFeedback | null;
 }
 
 const REPEAT_DELAY_MS = 1200;
@@ -31,7 +47,7 @@ function beep(ctx: AudioContext | null) {
   }
 }
 
-export default function BarcodeScanner({ onDetected, onClose, continuous = false, status }: Props) {
+export default function BarcodeScanner({ onDetected, onClose, continuous = false, feedback }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
   const lastRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
@@ -45,6 +61,9 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
   const [torchOn, setTorchOn] = useState(false);
   const [flash, setFlash] = useState(false);
   const [manual, setManual] = useState('');
+  // El mismo código sigue frente a la cámara: no se vuelve a sumar
+  const [holding, setHolding] = useState(false);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const accept = (raw: string) => {
     const code = normalizeBarcode(raw);
@@ -54,10 +73,23 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
     const now = Date.now();
     const seenRecently = code === lastRef.current.code && now - lastRef.current.at < REPEAT_DELAY_MS;
     lastRef.current = { code, at: now };
-    if (seenRecently) return true;
+    if (seenRecently) {
+      if (continuous) {
+        setHolding(true);
+        if (holdTimer.current) clearTimeout(holdTimer.current);
+        holdTimer.current = setTimeout(() => setHolding(false), 900);
+      }
+      return true;
+    }
+    setHolding(false);
     beep(audioRef.current);
+    try {
+      navigator.vibrate?.(60);
+    } catch {
+      // Sin vibración en este dispositivo
+    }
     setFlash(true);
-    setTimeout(() => setFlash(false), 250);
+    setTimeout(() => setFlash(false), 600);
     onDetectedRef.current(code);
     if (!continuous) onClose();
     return true;
@@ -133,6 +165,7 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
       controlsRef.current?.stop();
       controlsRef.current = null;
       audioRef.current?.close().catch(() => undefined);
+      if (holdTimer.current) clearTimeout(holdTimer.current);
     };
   }, []);
 
@@ -195,21 +228,81 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
             </p>
           </div>
         )}
+        {flash && feedback !== undefined && (
+          <div
+            key={feedback?.id ?? 'flash'}
+            aria-hidden="true"
+            className="scan-flash pointer-events-none absolute inset-0 rounded-2xl border-[6px] border-emerald-400 bg-emerald-400/10"
+          />
+        )}
         {hasTorch && !error && (
           <button
             type="button"
             onClick={toggleTorch}
             aria-pressed={torchOn}
-            className="absolute bottom-3 right-3 px-3 py-2 rounded-xl bg-black/60 text-white text-xs font-semibold"
+            className="absolute top-3 right-3 px-3 py-2 rounded-xl bg-black/60 text-white text-xs font-semibold"
           >
             {torchOn ? 'Apagar linterna' : 'Linterna'}
           </button>
         )}
+        {holding && feedback && (
+          <p className="absolute top-3 left-3 right-28 px-3 py-2 rounded-xl bg-black/70 text-white text-xs font-semibold">
+            Ya sumado. Aparta el código y vuelve a escanear para sumar otro.
+          </p>
+        )}
+        {feedback && (
+          <div className="absolute left-3 right-3 bottom-3">
+            <div
+              key={feedback.id}
+              role="status"
+              aria-live="polite"
+              className={`scan-card relative flex items-center gap-3 p-3 rounded-2xl shadow-2xl border ${
+                feedback.tone === 'sale' ? 'bg-zinc-950/95 border-rose-500/50' : 'bg-zinc-950/95 border-emerald-500/50'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`scan-plus absolute -top-4 right-4 px-3 py-1 rounded-full text-lg font-black text-zinc-950 shadow-lg ${
+                  feedback.tone === 'sale' ? 'bg-rose-400' : 'bg-emerald-400'
+                }`}
+              >
+                +1
+              </span>
+              <div className="relative w-14 h-14 shrink-0 rounded-xl overflow-hidden bg-zinc-800 border border-zinc-700">
+                {feedback.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={feedback.imageUrl} alt="" className="w-full h-full object-cover" />
+                ) : (
+                  <span className="w-full h-full flex items-center justify-center text-xs font-bold text-zinc-400">
+                    {feedback.title.slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+                <span className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center">
+                  <svg className="w-3 h-3 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3.5" d="M5 13l4 4L19 7" />
+                  </svg>
+                </span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className={`text-[11px] font-bold uppercase tracking-wide ${feedback.tone === 'sale' ? 'text-rose-300' : 'text-emerald-300'}`}>
+                  {feedback.count > 1 ? 'Se sumó otro' : 'Agregado'}
+                </p>
+                <p className="text-sm font-semibold text-white break-words line-clamp-2">{feedback.title}</p>
+                {feedback.subtitle && <p className="text-xs text-zinc-400 line-clamp-1">{feedback.subtitle}</p>}
+                {feedback.warning && <p className="text-xs font-semibold text-amber-300 mt-0.5">{feedback.warning}</p>}
+              </div>
+              <div className="shrink-0 text-center pl-1">
+                <span className="block text-3xl font-black leading-none text-white">×{feedback.count}</span>
+                <span className="block text-[10px] text-zinc-400 mt-1">en la lista</span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
-      {status && (
-        <p role="status" aria-live="polite" className="mt-3 text-sm text-emerald-300 text-center break-words">
-          {status}
+      {continuous && (
+        <p className="mt-3 text-sm text-center break-words text-zinc-400">
+          {feedback?.summary ?? 'Apunta al código de barras. Cada lectura suma 1.'}
         </p>
       )}
 

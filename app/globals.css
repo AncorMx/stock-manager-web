@@ -107,3 +107,61 @@ body::before {
     animation: none;
   }
 }
+
+/* Escáner: confirmación de cada producto escaneado */
+@keyframes scan-card-in {
+  0% {
+    transform: translateY(12px) scale(0.94);
+    opacity: 0;
+  }
+  60% {
+    transform: translateY(0) scale(1.03);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes scan-plus {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0;
+  }
+  25% {
+    transform: translateY(-6px) scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-34px) scale(1);
+    opacity: 0;
+  }
+}
+@keyframes scan-flash {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.scan-card {
+  animation: scan-card-in 320ms ease-out;
+}
+.scan-plus {
+  animation: scan-plus 900ms ease-out forwards;
+}
+.scan-flash {
+  animation: scan-flash 600ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-card,
+  .scan-plus,
+  .scan-flash {
+    animation: none;
+  }
+  .scan-plus,
+  .scan-flash {
+    opacity: 0;
+  }
+}
