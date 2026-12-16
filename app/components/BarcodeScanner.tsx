@@ -20,9 +20,12 @@ export interface ScanFeedback {
   warning?: string | null;
 }
 
+/** Tipo de código leído; "manual" si se escribió a mano */
+export type BarcodeKind = 'EAN-13' | 'EAN-8' | 'UPC-A' | 'UPC-E' | 'Code 128' | 'QR' | 'manual' | 'otro';
+
 interface Props {
   /** Se llama con cada código distinto detectado */
-  onDetected: (code: string) => void;
+  onDetected: (code: string, kind: BarcodeKind) => void;
   onClose: () => void;
   /** Escaneo continuo (lista) o de un solo código */
   continuous?: boolean;
@@ -31,6 +34,8 @@ interface Props {
 }
 
 const REPEAT_DELAY_MS = 1200;
+/** Una lectura de la cámara cuenta solo si el mismo código se lee 2 veces seguidas en este tiempo */
+const CONFIRM_WINDOW_MS = 1500;
 
 function beep(ctx: AudioContext | null) {
   if (!ctx) return;
@@ -65,7 +70,10 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
   const [holding, setHolding] = useState(false);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const accept = (raw: string) => {
+  // Lectura pendiente de confirmar: evita lecturas erróneas o de otro código de la caja
+  const candidateRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+
+  const accept = (raw: string, kind: BarcodeKind = 'manual') => {
     const code = normalizeBarcode(raw);
     if (!code) return false;
     // Mientras el mismo código siga a la vista no se vuelve a contar: hay que
@@ -90,12 +98,24 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
     }
     setFlash(true);
     setTimeout(() => setFlash(false), 600);
-    onDetectedRef.current(code);
+    onDetectedRef.current(code, kind);
     if (!continuous) onClose();
     return true;
   };
-  const acceptRef = useRef(accept);
-  acceptRef.current = accept;
+
+  /** Lectura de la cámara: se acepta al leer el mismo código dos veces seguidas */
+  const acceptFromCamera = (raw: string, kind: BarcodeKind) => {
+    const code = normalizeBarcode(raw);
+    if (!code) return;
+    const now = Date.now();
+    const candidate = candidateRef.current;
+    const confirmed = candidate.code === code && now - candidate.at < CONFIRM_WINDOW_MS;
+    candidateRef.current = { code, at: now };
+    // Un código ya aceptado que sigue a la vista pasa directo (para el aviso "Ya sumado")
+    if (confirmed || code === lastRef.current.code) accept(code, kind);
+  };
+  const acceptRef = useRef(acceptFromCamera);
+  acceptRef.current = acceptFromCamera;
 
   useEffect(() => {
     let cancelled = false;
@@ -123,9 +143,23 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
           BarcodeFormat.UPC_A,
           BarcodeFormat.UPC_E,
           BarcodeFormat.CODE_128,
-          BarcodeFormat.CODE_39,
           BarcodeFormat.QR_CODE,
         ]);
+        // Code 39 no tiene dígito de control y da lecturas falsas: no se usa
+        const kindOf = (format: number): BarcodeKind =>
+          format === BarcodeFormat.EAN_13
+            ? 'EAN-13'
+            : format === BarcodeFormat.EAN_8
+            ? 'EAN-8'
+            : format === BarcodeFormat.UPC_A
+            ? 'UPC-A'
+            : format === BarcodeFormat.UPC_E
+            ? 'UPC-E'
+            : format === BarcodeFormat.CODE_128
+            ? 'Code 128'
+            : format === BarcodeFormat.QR_CODE
+            ? 'QR'
+            : 'otro';
         hints.set(DecodeHintType.TRY_HARDER, true);
         const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 120 });
         if (cancelled || !videoRef.current) return;
@@ -134,7 +168,7 @@ export default function BarcodeScanner({ onDetected, onClose, continuous = false
           { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
           videoRef.current,
           (result) => {
-            if (result) acceptRef.current(result.getText());
+            if (result) acceptRef.current(result.getText(), kindOf(result.getBarcodeFormat()));
           }
         );
         if (cancelled) {

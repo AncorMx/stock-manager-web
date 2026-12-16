@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import { createClient } from '@/utils/supabase/client';
 import { errorText, formatMoney, parseMoney } from '@/lib/finance';
-import BarcodeScanner, { type ScanFeedback } from '@/app/components/BarcodeScanner';
+import BarcodeScanner, { type BarcodeKind, type ScanFeedback } from '@/app/components/BarcodeScanner';
 import { productSubtitle } from '@/lib/productKinds';
 import BrandSelect, { type Brand } from '@/app/dashboard/BrandSelect';
 
@@ -66,6 +66,7 @@ export default function QuickPage() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  const [unknownKind, setUnknownKind] = useState<BarcodeKind>('manual');
   const [search, setSearch] = useState('');
 
   const [newName, setNewName] = useState('');
@@ -176,7 +177,7 @@ export default function QuickPage() {
   const linesRef = useRef(lines);
   linesRef.current = lines;
 
-  const handleCode = (code: string) => {
+  const handleCode = (code: string, kind: BarcodeKind = 'manual') => {
     const product = products.find((p) => p.barcode === code);
     if (product) {
       const current = linesRef.current;
@@ -207,6 +208,7 @@ export default function QuickPage() {
     // Código desconocido: se cierra la cámara para registrarlo
     setIsScanning(false);
     setUnknownCode(code);
+    setUnknownKind(kind);
     setNewName('');
     setNewBrandId('');
     setNewCost('');
@@ -669,7 +671,16 @@ export default function QuickPage() {
               <h2 id="unknown-title" className="text-lg font-bold">
                 Código no registrado
               </h2>
-              <p className="text-sm text-zinc-400 mt-1 font-mono break-all">{unknownCode}</p>
+              <p className="text-sm text-zinc-400 mt-1 font-mono break-all">
+                {unknownCode}
+                {unknownKind !== 'manual' && <span className="ml-2 font-sans text-xs text-zinc-500">({unknownKind})</span>}
+              </p>
+              {(unknownKind === 'Code 128' || unknownKind === 'QR' || unknownKind === 'otro') && (
+                <p className="mt-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                  Este no parece el código del producto. Si la caja tiene varios códigos, escanea el que tiene 13 números
+                  debajo (EAN), normalmente en la parte de atrás. Pulsa «Ignorar este código» y vuelve a intentarlo.
+                </p>
+              )}
             </div>
 
             {message?.error && (
