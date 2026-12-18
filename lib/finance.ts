@@ -252,6 +252,55 @@ export function monthlyHistory(sales: Sale[], today = new Date()): MonthSummary[
   return months;
 }
 
+/** Costo por unidad de la última entrada con costo de cada producto */
+export function lastEntryCostsFrom(movements: Movement[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const m of movements) {
+    const qty = Number(m.quantity_changed) || 0;
+    if (m.transaction_type !== 'in' || m.purchase_cost === null || qty <= 0) continue;
+    map.set(String(m.product_id), Math.round((Number(m.purchase_cost) / qty) * 100) / 100);
+  }
+  return map;
+}
+
+/** Igual que lastEntryCostsFrom, pero consultando solo las entradas recientes */
+export async function loadLastEntryCosts(supabase: SupabaseClient): Promise<Map<string, number>> {
+  const { data, error } = await supabase
+    .from('transactions')
+    .select('product_id, quantity_changed, purchase_cost, date')
+    .eq('transaction_type', 'in')
+    .not('purchase_cost', 'is', null)
+    .order('date', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(PAGE_SIZE);
+  if (error) throw error;
+  // Se queda con la entrada más reciente de cada producto sin depender del orden recibido
+  const latest = new Map<string, { at: number; unit: number }>();
+  for (const row of data ?? []) {
+    const id = String(row.product_id);
+    const qty = Number(row.quantity_changed) || 0;
+    const at = new Date(row.date).getTime();
+    if (qty <= 0 || row.purchase_cost === null) continue;
+    const prev = latest.get(id);
+    if (prev && prev.at >= at) continue;
+    latest.set(id, { at, unit: Math.round((Number(row.purchase_cost) / qty) * 100) / 100 });
+  }
+  return new Map(Array.from(latest, ([id, v]) => [id, v.unit]));
+}
+
+/**
+ * Guarda en la ficha de cada producto el costo por unidad de su última entrada.
+ * Si falla no se interrumpe nada: la entrada ya quedó registrada.
+ */
+export async function rememberEntryCosts(supabase: SupabaseClient, costs: { product: string; unit: number }[]) {
+  await Promise.all(
+    costs.map(async ({ product, unit }) => {
+      const { error } = await supabase.from('products').update({ unit_cost: unit }).eq('id', product);
+      if (error) console.error('No se pudo actualizar el costo de la ficha:', error);
+    })
+  );
+}
+
 export function formatMoney(value: number): string {
   return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(value);
 }

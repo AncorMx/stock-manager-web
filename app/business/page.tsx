@@ -2,12 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import BottomNav from '@/app/components/BottomNav';
 import { createClient } from '@/utils/supabase/client';
 import {
   adjustmentLabel,
   computeFifo,
   errorText,
   formatMoney,
+  monthOf,
+  summarize,
   loadAdjustments,
   loadMovements,
   type Adjustment,
@@ -157,6 +160,7 @@ export default function BusinessPage() {
     const start = periodStart('month');
     return losses.filter((l) => !start || new Date(l.created_at) >= start).reduce((acc, l) => acc + lossValue(l), 0);
   }, [losses, lossValue]);
+  const month = useMemo(() => summarize(monthOf(new Date()), sales), [sales]);
   const totals = useMemo(() => totalsByProduct(stock), [stock]);
   const value = useMemo(() => inventoryValue(products, stock, stockCost), [products, stock, stockCost]);
 
@@ -210,9 +214,6 @@ export default function BusinessPage() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-zinc-800 safe-page">
       <main className="w-full max-w-6xl mx-auto safe-main">
         <header className="mb-6 space-y-4">
-          <Link href="/dashboard" className="text-xs text-zinc-400 hover:text-zinc-200 font-medium">
-            ‹ Volver al inventario
-          </Link>
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Negocio</h1>
             <button
@@ -233,6 +234,26 @@ export default function BusinessPage() {
 
         {!error && (
           <>
+            {/* Ganancia del mes; el detalle está en Finanzas */}
+            <Link
+              href="/finances"
+              className="mb-6 flex items-center justify-between gap-3 p-4 sm:p-5 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+            >
+              <span className="min-w-0">
+                <span className="block text-xs text-zinc-400">Ganancia del mes</span>
+                <span
+                  className={`block mt-1 text-2xl font-bold break-words ${month.profit < 0 ? 'text-rose-400' : 'text-emerald-400'}`}
+                >
+                  {formatMoney(month.profit)}
+                </span>
+                <span className="block text-xs text-zinc-500 mt-0.5">
+                  Vendido {formatMoney(month.revenue)} · Costo {formatMoney(month.cost)}
+                  {month.incomplete > 0 ? ' (incompleto)' : ''}
+                </span>
+              </span>
+              <span className="shrink-0 text-xs font-medium text-zinc-400">Finanzas ›</span>
+            </Link>
+
             {/* Valor del inventario */}
             <h2 className="text-sm font-bold text-zinc-300 mb-3">Valor del inventario</h2>
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
@@ -580,6 +601,7 @@ export default function BusinessPage() {
           </>
         )}
       </main>
+      <BottomNav active="business" />
     </div>
   );
 }

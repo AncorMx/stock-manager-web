@@ -1,9 +1,10 @@
 'use client';
 
+import ClearSearchButton from '@/app/components/ClearSearchButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
+import BottomNav from '@/app/components/BottomNav';
 import { createClient } from '@/utils/supabase/client';
-import { errorText, formatMoney, parseMoney } from '@/lib/finance';
+import { errorText, formatMoney, loadLastEntryCosts, parseMoney, rememberEntryCosts } from '@/lib/finance';
 import BarcodeScanner, { type BarcodeKind, type ScanFeedback } from '@/app/components/BarcodeScanner';
 import { productSubtitle } from '@/lib/productKinds';
 import BrandSelect, { type Brand } from '@/app/dashboard/BrandSelect';
@@ -80,6 +81,14 @@ export default function QuickPage() {
 
   const brandName = (id: string | null) => brands.find((b) => b.id === id)?.name;
 
+  // Lo que pagaste la última vez por cada producto (para rellenar el costo al recibir)
+  const [lastCost, setLastCost] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    loadLastEntryCosts(supabase)
+      .then(setLastCost)
+      .catch((err) => console.error('No se pudo leer el último costo:', err));
+  }, []);
+
   const loadCatalog = useCallback(async () => {
     try {
       setLoadError(null);
@@ -142,8 +151,8 @@ export default function QuickPage() {
   };
 
   const unitAmount = useCallback(
-    (p: Product, m: Mode) => (m === 'in' ? p.unit_cost : p.unit_price),
-    []
+    (p: Product, m: Mode) => (m === 'in' ? lastCost.get(String(p.id)) ?? p.unit_cost : p.unit_price),
+    [lastCost]
   );
   /** Precio por unidad del catálogo, como texto para el campo */
   const catalogUnit = useCallback(
@@ -346,6 +355,24 @@ export default function QuickPage() {
       setMessage(null);
       const { error } = await supabase.rpc('register_movements', { p_location: locationId, p_type: mode, p_items: items });
       if (error) throw error;
+      if (mode === 'in') {
+        // La ficha y el próximo relleno usan el costo de esta compra (el de la última fila de cada producto)
+        const costs = lines
+          .map((l) => ({ product: String(l.product.id), unit: parseMoney(l.parts[l.parts.length - 1].unit) }))
+          .filter((c): c is { product: string; unit: number } => c.unit !== null);
+        await rememberEntryCosts(supabase, costs.filter((c) => Number(products.find((p) => String(p.id) === c.product)?.unit_cost) !== c.unit));
+        setLastCost((prev) => {
+          const next = new Map(prev);
+          for (const c of costs) next.set(c.product, c.unit);
+          return next;
+        });
+        setProducts((prev) =>
+          prev.map((p) => {
+            const c = costs.find((x) => x.product === String(p.id));
+            return c ? { ...p, unit_cost: c.unit } : p;
+          })
+        );
+      }
       const units = lines.reduce((acc, l) => acc + lineQty(l), 0);
       const amount = items.reduce((acc, i) => acc + (i.total ?? 0), 0);
       setMessage({
@@ -392,9 +419,6 @@ export default function QuickPage() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans safe-page">
       <main className="w-full max-w-2xl mx-auto safe-main space-y-5">
         <header className="space-y-4">
-          <Link href="/dashboard" className="text-xs text-zinc-400 hover:text-zinc-200 font-medium">
-            ‹ Volver al inventario
-          </Link>
           <h1 className="text-2xl font-extrabold tracking-tight">{isSale ? 'Venta rápida' : 'Recibir mercancía'}</h1>
 
           <div role="tablist" aria-label="Tipo de operación" className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-2xl">
@@ -460,8 +484,9 @@ export default function QuickPage() {
             placeholder="O busca por nombre para agregar"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className={inputClass}
+            className={`${inputClass} pr-11`}
           />
+          <ClearSearchButton value={search} onClear={() => setSearch('')} />
           {searchResults.length > 0 && (
             <ul className="absolute z-20 left-0 right-0 mt-1 bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shadow-2xl">
               {searchResults.map((p) => (
@@ -658,6 +683,7 @@ export default function QuickPage() {
           )}
         </section>
       </main>
+      <BottomNav active="scan" />
 
       {isScanning && (
         <BarcodeScanner continuous onDetected={handleCode} onClose={() => setIsScanning(false)} feedback={scanFeedback} />
@@ -697,7 +723,7 @@ export default function QuickPage() {
                 placeholder="Buscar producto sin código"
                 value={assignSearch}
                 onChange={(e) => setAssignSearch(e.target.value)}
-                className={inputClass}
+                className={`${inputClass} pr-11`}
               />
               <ul className="max-h-48 overflow-y-auto divide-y divide-zinc-800 border border-zinc-800 rounded-xl">
                 {assignResults.length === 0 ? (

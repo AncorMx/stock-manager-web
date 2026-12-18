@@ -1,30 +1,26 @@
 'use client';
 
+import ClearSearchButton from '@/app/components/ClearSearchButton';
+import BottomNav from '@/app/components/BottomNav';
 import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { User } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/client';
 import {
-  computeFifo,
-  type StockCost,
+  rememberEntryCosts,
+  loadLastEntryCosts,
   errorText,
   formatMoney,
-  formatMonth,
   ADJUSTMENT_REASONS,
-  loadAdjustments,
-  loadMovements,
   type AdjustmentReason,
-  monthOf,
   parseMoney,
-  summarize,
-  type MonthSummary,
 } from '@/lib/finance';
 import BarcodeScanner from '@/app/components/BarcodeScanner';
 import ImageCropper from '@/app/components/ImageCropper';
 import { normalizeBarcode } from '@/lib/barcode';
 import BrandSelect, { type Brand } from './BrandSelect';
-import { inventoryValue, needsRestock, totalsByProduct, type StockRow } from '@/lib/business';
+import { needsRestock, totalsByProduct, type StockRow } from '@/lib/business';
 import {
   GENDERS,
   PRODUCT_KINDS,
@@ -163,8 +159,6 @@ export default function DashboardPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
-  const [monthSummary, setMonthSummary] = useState<MonthSummary | null>(null);
-  const [summaryFailed, setSummaryFailed] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
 
   // Modal Bottom Sheet: Movimientos (+ / - Vender)
@@ -173,7 +167,6 @@ export default function DashboardPage() {
   const [transactionType, setTransactionType] = useState<'in' | 'out'>('out');
   const [quantity, setQuantity] = useState<number>(1);
   const [transactionAmount, setTransactionAmount] = useState<string>('');
-  const [amountEdited, setAmountEdited] = useState(false);
 
   // Modal Centrado: Nuevo Producto (FAB)
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
@@ -303,24 +296,28 @@ export default function DashboardPage() {
     ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
     : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
 
-  // Ganancia bruta del mes en curso y costo real de lo que hay en stock
-  const [stockCost, setStockCost] = useState<Map<string, StockCost> | undefined>(undefined);
+  // Lo que pagaste la última vez por cada producto (para rellenar el costo al dar entrada)
+  const [lastEntryCost, setLastEntryCost] = useState<Map<string, number>>(new Map());
   const refreshSummary = useCallback(async () => {
     try {
-      const [moves, adjustments] = await Promise.all([loadMovements(supabase), loadAdjustments(supabase)]);
-      const { sales, stockCost: cost } = computeFifo(moves, adjustments);
-      setMonthSummary(summarize(monthOf(new Date()), sales));
-      setStockCost(cost);
-      setSummaryFailed(false);
+      setLastEntryCost(await loadLastEntryCosts(supabase));
     } catch (err: unknown) {
-      console.error('Error al calcular la ganancia:', err);
-      setSummaryFailed(true);
+      console.error('No se pudo leer el último costo:', err);
     }
   }, []);
 
   useEffect(() => {
     refreshSummary();
   }, [refreshSummary]);
+
+  // "Cuenta" desde otra sección llega con ?cuenta=1: se abre el panel y se limpia la dirección
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('cuenta')) {
+      setIsAccountOpen(true);
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   // Consulta de inventario y productos para la ubicación seleccionada
   const fetchInventoryAndProducts = async (locationId: string) => {
@@ -426,11 +423,6 @@ export default function DashboardPage() {
     allStock
       .filter((s) => String(s.product_id) === String(productId) && String(s.location_id) === String(locationId))
       .reduce((acc, s) => acc + (Number(s.quantity) || 0), 0);
-  const restockCount = useMemo(
-    () => products.filter((p) => needsRestock(p, stockTotals.get(String(p.id)) ?? 0)).length,
-    [products, stockTotals]
-  );
-  const stockValue = useMemo(() => inventoryValue(products, allStock, stockCost).total, [products, allStock, stockCost]);
 
   /** Texto del stock mínimo: vacío = sin aviso; si no, entero de 0 a 9999 */
   const parseMinStock = (text: string): number | null | undefined => {
@@ -540,10 +532,10 @@ export default function DashboardPage() {
     return item ? item.quantity : 0;
   };
 
-  // Importe total sugerido según el precio o el costo por unidad
-  const suggestedAmount = (product: Product, type: 'in' | 'out', units: number): string => {
-    const unit = type === 'in' ? product.unit_cost : product.unit_price;
-    return unit === null || unit === undefined || !(Number(unit) > 0) ? '' : String(Math.round(Number(unit) * units * 100) / 100);
+  // Precio por unidad sugerido: al recibir, lo que pagaste la última vez; al vender, el precio de la ficha
+  const suggestedUnit = (product: Product, type: 'in' | 'out'): string => {
+    const unit = type === 'in' ? lastEntryCost.get(String(product.id)) ?? product.unit_cost : product.unit_price;
+    return unit === null || unit === undefined || !(Number(unit) > 0) ? '' : String(Number(unit));
   };
 
   // Abrir Bottom Sheet
@@ -551,18 +543,14 @@ export default function DashboardPage() {
     setActiveProduct(product);
     setTransactionType(type);
     setQuantity(1);
-    setAmountEdited(false);
-    setTransactionAmount(suggestedAmount(product, type, 1));
+    setTransactionAmount(suggestedUnit(product, type));
     setIsModalOpen(true);
   };
 
-  // Al cambiar la cantidad se recalcula el total, salvo que se haya escrito a mano
-  const changeQuantity = (next: number) => {
-    setQuantity(next);
-    if (activeProduct && !amountEdited) {
-      setTransactionAmount(suggestedAmount(activeProduct, transactionType, next));
-    }
-  };
+  // El campo es por unidad: el total se calcula con la cantidad
+  const changeQuantity = (next: number) => setQuantity(next);
+  const transactionUnit = parseMoney(transactionAmount);
+  const transactionTotal = transactionUnit === null ? null : Math.round(transactionUnit * quantity * 100) / 100;
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
@@ -573,9 +561,10 @@ export default function DashboardPage() {
   // Confirmar Transacción (Entrada o Venta): stock e historial se guardan juntos
   const handleConfirmTransaction = async () => {
     if (!activeProduct || !selectedLocationId || quantity <= 0) return;
-    const total = parseMoney(transactionAmount);
-    if (total === null) {
-      alert(transactionType === 'in' ? 'Indica el costo total de compra.' : 'Indica el precio total de venta.');
+    const unit = transactionUnit;
+    const total = transactionTotal;
+    if (unit === null || total === null) {
+      alert(transactionType === 'in' ? 'Indica el costo por unidad.' : 'Indica el precio de venta por unidad.');
       return;
     }
 
@@ -589,6 +578,10 @@ export default function DashboardPage() {
         p_total: total,
       });
       if (error) throw error;
+      // La ficha guarda tu último costo de compra
+      if (transactionType === 'in' && Number(activeProduct.unit_cost) !== unit) {
+        await rememberEntryCosts(supabase, [{ product: activeProduct.id, unit }]);
+      }
 
       handleCloseModal();
       await Promise.all([fetchInventoryAndProducts(selectedLocationId), refreshSummary()]);
@@ -936,66 +929,71 @@ export default function DashboardPage() {
   const activeStock = activeProduct ? getProductStock(activeProduct.id) : 0;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans safe-page safe-page-fab selection:bg-zinc-800">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans safe-page selection:bg-zinc-800">
       <main className="w-full max-w-6xl mx-auto safe-main">
         {/* Header */}
-        <header className="mb-6 sm:mb-8 space-y-4">
+        <header className="mb-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-100">
-                Inventario
-              </h1>
-            </div>
-
-            <div className="flex items-center gap-2">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100 shrink-0">Inventario</h1>
+            <div className="flex items-center gap-2 min-w-0">
               {isLoading && (
-                <span className="text-xs text-zinc-500 animate-pulse hidden sm:inline">
-                  Sincronizando...
-                </span>
+                <span className="text-xs text-zinc-500 animate-pulse hidden sm:inline">Sincronizando...</span>
               )}
-              <Link
-                href="/quick"
-                aria-label="Venta rápida"
-                title="Venta rápida"
-                className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-emerald-400 hover:border-zinc-700 transition-all"
-              >
-                <svg className="w-5 h-5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 8v8M11 8v8M14 8v8M17 8v8" />
-                </svg>
-              </Link>
-              <Link
-                href="/finances"
-                className="inline-flex items-center gap-2 text-xs font-semibold px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition-all shadow-sm"
-              >
+              <div className="relative min-w-0">
                 <svg
-                  className="w-4 h-4 text-emerald-400 stroke-current"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400 stroke-current"
                   fill="none"
                   viewBox="0 0 24 24"
+                  aria-hidden="true"
                 >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
-                Finanzas
-              </Link>
-
+                <select
+                  aria-label="Ubicación"
+                  value={locations.length === 0 ? '' : selectedLocationId}
+                  onChange={(e) => {
+                    if (e.target.value === NEW_LOCATION_OPTION) {
+                      // El select es controlado: vuelve solo a la ubicación actual
+                      setNewLocationName('');
+                      setIsLocationModalOpen(true);
+                      return;
+                    }
+                    selectLocation(e.target.value);
+                  }}
+                  className="max-w-[10.5rem] sm:max-w-xs truncate appearance-none bg-zinc-900 border border-zinc-800 text-zinc-200 text-sm font-medium rounded-full pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition cursor-pointer"
+                >
+                  {locations.length === 0 && (
+                    <option value="" disabled>
+                      Sin ubicaciones
+                    </option>
+                  )}
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id} className="bg-zinc-900 text-zinc-200">
+                      {loc.name}
+                    </option>
+                  ))}
+                  <option value={NEW_LOCATION_OPTION} className="bg-zinc-900 text-emerald-400">
+                    ＋ Añadir ubicación…
+                  </option>
+                </select>
+                <svg
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500 fill-current"
+                  viewBox="0 0 20 20"
+                  aria-hidden="true"
+                >
+                  <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                </svg>
+              </div>
               <button
                 type="button"
-                onClick={() => setIsAccountOpen(true)}
-                aria-label="Abrir mi cuenta"
-                title="Mi cuenta"
-                className="p-2.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition-all"
+                onClick={() => openNewProduct()}
+                aria-label="Añadir nuevo producto"
+                title="Añadir producto"
+                className="w-9 h-9 shrink-0 rounded-full bg-zinc-100 text-zinc-950 flex items-center justify-center hover:bg-white active:scale-95 transition"
               >
-                <svg className="w-5 h-5 stroke-current" fill="none" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM5 21a7 7 0 0114 0"
-                  />
+                <svg className="w-5 h-5 stroke-current" fill="none" strokeWidth="2.5" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>
               </button>
             </div>
@@ -1003,7 +1001,8 @@ export default function DashboardPage() {
 
           {/* Búsqueda y filtro por marca */}
           <div className="space-y-3">
-            <div className="relative">
+            <div className="flex gap-2">
+            <div className="relative flex-1 min-w-0">
               <svg
                 className="w-4 h-4 text-zinc-500 stroke-current absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
                 fill="none"
@@ -1019,8 +1018,26 @@ export default function DashboardPage() {
                 placeholder="Buscar por nombre, marca o nota"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-11 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
               />
+              <ClearSearchButton value={search} onClear={() => setSearch('')} />
+            </div>
+            <button
+              type="button"
+              onClick={() => changeViewMode(isGrid ? 'list' : 'grid')}
+              aria-label={isGrid ? 'Cambiar a vista de lista' : 'Cambiar a vista de cuadrícula'}
+              title={isGrid ? 'Vista de lista' : 'Vista de cuadrícula'}
+              className="w-12 shrink-0 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center active:scale-95 transition"
+            >
+              <svg className="w-4 h-4 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d={isGrid ? 'M4 6h16M4 12h16M4 18h16' : 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'}
+                />
+              </svg>
+            </button>
             </div>
 
             {(kindsInUse.length > 1 || kindFilter) && (
@@ -1086,144 +1103,12 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Selector de Ubicación; la última opción crea una nueva */}
-          <div className="flex items-center gap-2 max-w-sm">
-            <div className="relative flex-1 min-w-0">
-              <svg
-                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 stroke-current"
-                fill="none"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-              <select
-                aria-label="Ubicación"
-                value={locations.length === 0 ? '' : selectedLocationId}
-                onChange={(e) => {
-                  if (e.target.value === NEW_LOCATION_OPTION) {
-                    // El select es controlado: vuelve solo a la ubicación actual
-                    setNewLocationName('');
-                    setIsLocationModalOpen(true);
-                    return;
-                  }
-                  selectLocation(e.target.value);
-                }}
-                className="w-full appearance-none bg-zinc-900 border border-zinc-800 text-zinc-200 text-sm font-medium rounded-xl pl-10 pr-10 py-3 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition cursor-pointer shadow-sm"
-              >
-                {locations.length === 0 && (
-                  <option value="" disabled>
-                    Sin ubicaciones
-                  </option>
-                )}
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id} className="bg-zinc-900 text-zinc-200">
-                    {loc.name}
-                  </option>
-                ))}
-                <option value={NEW_LOCATION_OPTION} className="bg-zinc-900 text-emerald-400">
-                  ＋ Añadir ubicación…
-                </option>
-              </select>
-              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3.5 text-zinc-400">
-                <svg className="w-4 h-4 fill-current" viewBox="0 0 20 20">
-                  <path
-                    fillRule="evenodd"
-                    d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => changeViewMode(isGrid ? 'list' : 'grid')}
-              aria-label={isGrid ? 'Cambiar a vista de lista' : 'Cambiar a vista de cuadrícula'}
-              title={isGrid ? 'Vista de lista' : 'Vista de cuadrícula'}
-              className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 transition active:scale-95 shadow-sm shrink-0"
-            >
-              <svg className="w-4 h-4 stroke-current" fill="none" viewBox="0 0 24 24">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d={isGrid ? 'M4 6h16M4 12h16M4 18h16' : 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'}
-                />
-              </svg>
-            </button>
-          </div>
-
           {errorMessage && (
             <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs text-rose-400">
               {errorMessage}
             </div>
           )}
         </header>
-
-        {/* Ganancia bruta del mes en curso y resumen del negocio */}
-        <div className="grid grid-cols-2 gap-3 mb-6">
-        <Link
-          href="/finances"
-          className="block min-w-0 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-400 truncate" title={formatMonth(monthOf(new Date()))}>Ganancia del mes</span>
-            <span className="text-xs text-zinc-500 shrink-0" aria-hidden="true">
-              Ver ›
-            </span>
-          </div>
-          {summaryFailed ? (
-            <p className="mt-1 text-sm text-rose-400">No se pudo calcular la ganancia.</p>
-          ) : (
-            <>
-              <p
-                className={`mt-1 text-xl font-bold break-words ${
-                  (monthSummary?.profit ?? 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
-                }`}
-              >
-                {monthSummary ? formatMoney(monthSummary.profit) : '—'}
-              </p>
-              <p className="text-xs text-zinc-500 mt-0.5">
-                {monthSummary
-                  ? `Vendido ${formatMoney(monthSummary.revenue)} · Costo ${formatMoney(monthSummary.cost)}${
-                      monthSummary.incomplete > 0 ? ' (incompleto)' : ''
-                    }`
-                  : 'Calculando...'}
-              </p>
-            </>
-          )}
-        </Link>
-        <Link
-          href="/business"
-          className="block min-w-0 p-4 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-400">Negocio</span>
-            <span className="text-xs text-zinc-500 shrink-0" aria-hidden="true">
-              Ver ›
-            </span>
-          </div>
-          <p className={`mt-1 text-xl font-bold ${restockCount > 0 ? 'text-amber-400' : 'text-zinc-100'}`}>
-            {restockCount > 0 ? `${restockCount} por pedir` : 'Todo en stock'}
-          </p>
-          <p className="text-xs text-zinc-500 mt-0.5 break-words">Inventario {formatMoney(stockValue.atCost)} a costo</p>
-        </Link>
-        </div>
-
-        <Link
-          href="/history"
-          className="mb-5 -mt-2 flex items-center justify-between gap-3 px-4 py-3 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
-        >
-          <span className="min-w-0 flex items-center gap-2.5 text-sm font-semibold text-zinc-200">
-            <svg className="w-4 h-4 shrink-0 text-zinc-400 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            Historial de movimientos
-          </span>
-          <span className="shrink-0 text-xs text-zinc-500">Ver ›</span>
-        </Link>
 
         {/* Grid de Productos */}
         {isLoading && products.length === 0 ? (
@@ -1346,7 +1231,7 @@ export default function DashboardPage() {
                   aria-label={product.barcode ? 'Código de barras registrado' : 'Falta registrar el código de barras'}
                   title={product.barcode ? `Código: ${product.barcode}` : 'Sin código de barras'}
                   className={`absolute ${isGrid ? 'top-2 right-2 w-7 h-7' : 'bottom-1 right-1 w-6 h-6'} rounded-lg flex items-center justify-center ${
-                    product.barcode ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-950/80 text-zinc-400 backdrop-blur-sm'
+                    product.barcode ? 'bg-zinc-950/75 text-emerald-300 backdrop-blur-sm' : 'bg-zinc-950/75 text-zinc-500 backdrop-blur-sm'
                   }`}
                 >
                   <svg className="w-3.5 h-3.5 stroke-current" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -1381,21 +1266,21 @@ export default function DashboardPage() {
                     isGrid ? 'overflow-hidden' : 'p-3'
                   } ${
                     isOutOfStock
-                      ? 'bg-zinc-900/40 border-zinc-800/60 hover:border-zinc-700/60'
-                      : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700/80 hover:bg-zinc-900/90'
+                      ? 'bg-zinc-900/40 border-transparent hover:border-zinc-800'
+                      : 'bg-zinc-900 border-transparent hover:border-zinc-700/80 active:scale-[0.98]'
                   }`}
                 >
                   {isGrid ? (
                     <div className="relative aspect-square bg-zinc-800/90 overflow-hidden">
                       <div className={`w-full h-full ${isOutOfStock ? 'grayscale opacity-40' : ''}`}>{photo}</div>
                       <span
-                        className={`absolute top-2 left-2 inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-bold leading-none ${
+                        className={`absolute top-2 left-2 inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-semibold leading-none ${
                           isOutOfStock
                             ? 'bg-zinc-950/80 text-zinc-400 backdrop-blur-sm'
-                            : 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/20'
+                            : 'bg-zinc-950/75 text-emerald-300 backdrop-blur-sm'
                         }`}
                       >
-                        {!isOutOfStock && <span className="w-1.5 h-1.5 rounded-full bg-zinc-950" aria-hidden="true" />}
+                        {!isOutOfStock && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
                         {isOutOfStock ? 'Agotado' : `${stock} en stock`}
                       </span>
                       {barcodeBadge}
@@ -1437,41 +1322,14 @@ export default function DashboardPage() {
                     </div>
                   )}
 
-                  <div className={`flex flex-col flex-1 ${isGrid ? 'p-3' : 'pt-3'}`}>
                   {isGrid && (
-                    <div className="mb-3">
-                      <h3 className={`font-semibold text-sm leading-snug break-words line-clamp-2 ${isOutOfStock ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                    <div className="px-3 pt-2.5 pb-3">
+                      <h3 className={`font-semibold text-sm leading-snug break-words line-clamp-2 ${isOutOfStock ? 'text-zinc-500' : 'text-zinc-100'}`}>
                         {product.name}
                       </h3>
-                      <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">{subtitle}</p>
+                      <p className="text-xs text-zinc-500 mt-0.5 line-clamp-1">{subtitle}</p>
                     </div>
                   )}
-
-                  <div className="grid grid-cols-2 gap-2 mt-auto">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenTransaction(product, 'in');
-                      }}
-                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 active:scale-95 transition-all`}
-                    >
-                      +
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenTransaction(product, 'out');
-                      }}
-                      disabled={isOutOfStock}
-                      aria-label={isOutOfStock ? 'Vender (sin stock)' : 'Vender'}
-                      className={`flex items-center justify-center py-2 ${isGrid ? 'px-1' : 'px-3'} rounded-xl text-sm font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all disabled:opacity-30 disabled:pointer-events-none`}
-                    >
-                      {isGrid ? 'Vender' : '− Vender'}
-                    </button>
-                  </div>
-                  </div>
                 </article>
                 </React.Fragment>
               );
@@ -1518,17 +1376,7 @@ export default function DashboardPage() {
         />
       )}
 
-      {/* FAB (+) */}
-      <button
-        type="button"
-        onClick={() => openNewProduct()}
-        aria-label="Añadir nuevo producto"
-        className="fixed safe-fab w-14 h-14 rounded-full bg-zinc-100 text-zinc-900 flex items-center justify-center shadow-2xl hover:bg-white hover:scale-105 active:scale-95 transition-transform z-40"
-      >
-        <svg className="w-6 h-6 stroke-current" fill="none" strokeWidth="2.5" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-        </svg>
-      </button>
+      <BottomNav active="inventory" onAccount={() => setIsAccountOpen(true)} />
 
       {/* ============================================================ */}
       {/* 1. MODAL DE TRANSACCIÓN REFINADO (Más espacioso y táctil)     */}
@@ -1614,9 +1462,7 @@ export default function DashboardPage() {
             {/* Campo Financiero con Espaciado Generoso */}
             <div className="my-7 sm:my-8 max-w-sm mx-auto w-full">
               <label className="block text-xs font-semibold text-zinc-400 mb-2.5 text-center uppercase tracking-wider">
-                {transactionType === 'in'
-                  ? 'Costo de compra total'
-                  : 'Precio de venta total'}
+                {transactionType === 'in' ? 'Costo por unidad' : 'Precio de venta por unidad'}
               </label>
               <div className="relative flex items-center">
                 <span className="absolute left-4 text-zinc-500 font-bold text-base pointer-events-none">
@@ -1627,19 +1473,22 @@ export default function DashboardPage() {
                   inputMode="decimal"
                   step="0.01"
                   min="0"
-                  placeholder={
-                    transactionType === 'in'
-                      ? 'Costo de compra total'
-                      : 'Precio de venta total'
-                  }
+                  placeholder={transactionType === 'in' ? 'Costo por unidad' : 'Precio por unidad'}
                   value={transactionAmount}
-                  onChange={(e) => {
-                    setAmountEdited(true);
-                    setTransactionAmount(e.target.value);
-                  }}
+                  onChange={(e) => setTransactionAmount(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl py-3.5 pl-9 pr-4 text-center text-base font-semibold text-zinc-100 placeholder-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-700 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none shadow-sm"
                 />
               </div>
+              <p className="mt-2.5 text-center text-sm text-zinc-400" aria-live="polite">
+                {transactionTotal === null ? (
+                  'Escribe el precio de una unidad'
+                ) : (
+                  <>
+                    {quantity} × {formatMoney(transactionUnit!)} ={' '}
+                    <b className="text-zinc-100">{formatMoney(transactionTotal)}</b>
+                  </>
+                )}
+              </p>
             </div>
 
             {/* Botones de Acción */}
@@ -1973,6 +1822,36 @@ export default function DashboardPage() {
                 </div>
               )}
 
+              {!isEditingInfo && (
+                <>
+                {/* Acciones Rápidas (+ Añadir stock y − Vender) */}
+                <div className="grid grid-cols-2 gap-3 mb-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = selectedProductDetail;
+                      setSelectedProductDetail(null);
+                      handleOpenTransaction(p, 'in');
+                    }}
+                    className="py-3.5 px-4 rounded-xl text-sm font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 active:scale-95 transition-all text-center shadow-sm"
+                  >
+                    + Añadir stock
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = selectedProductDetail;
+                      setSelectedProductDetail(null);
+                      handleOpenTransaction(p, 'out');
+                    }}
+                    className="py-3.5 px-4 rounded-xl text-sm font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all text-center shadow-sm"
+                  >
+                    − Vender
+                  </button>
+                </div>
+                </>
+              )}
+
               {/* Sección de Stock en la Ubicación */}
               <div className="p-4 bg-zinc-950/70 border border-zinc-800/80 rounded-2xl flex items-center justify-between shadow-sm">
                 <div>
@@ -2134,32 +2013,6 @@ export default function DashboardPage() {
                 )}
               </div>
             )}
-
-            {/* Acciones Rápidas (+ Añadir Stock y − Registrar Venta) */}
-            <div className="grid grid-cols-2 gap-3 mb-4">
-              <button
-                type="button"
-                onClick={() => {
-                  const p = selectedProductDetail;
-                  setSelectedProductDetail(null);
-                  handleOpenTransaction(p, 'in');
-                }}
-                className="py-3.5 px-4 rounded-xl text-sm font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 active:scale-95 transition-all text-center shadow-sm"
-              >
-                + Añadir Stock
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = selectedProductDetail;
-                  setSelectedProductDetail(null);
-                  handleOpenTransaction(p, 'out');
-                }}
-                className="py-3.5 px-4 rounded-xl text-sm font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 active:scale-95 transition-all text-center shadow-sm"
-              >
-                − Registrar Venta
-              </button>
-            </div>
 
             <Link
               href={`/history?product=${encodeURIComponent(selectedProductDetail.id)}`}

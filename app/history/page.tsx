@@ -1,7 +1,8 @@
 'use client';
 
+import ClearSearchButton from '@/app/components/ClearSearchButton';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import BottomNav from '@/app/components/BottomNav';
 import { createClient } from '@/utils/supabase/client';
 import {
   adjustmentLabel,
@@ -288,9 +289,6 @@ export default function HistoryPage() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-zinc-800 safe-page">
       <main className="w-full max-w-3xl mx-auto safe-main">
         <header className="mb-5 space-y-4">
-          <Link href="/dashboard" className="text-xs text-zinc-400 hover:text-zinc-200 font-medium">
-            ‹ Volver al inventario
-          </Link>
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Historial</h1>
             <button
@@ -318,8 +316,9 @@ export default function HistoryPage() {
               placeholder="Buscar producto, marca o ubicación"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-4 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-11 pr-11 py-3 text-base text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-700"
             />
+            <ClearSearchButton value={search} onClear={() => setSearch('')} />
           </div>
 
           {productFilter && (
@@ -473,6 +472,7 @@ export default function HistoryPage() {
           </button>
         )}
       </main>
+      <BottomNav active="history" />
     </div>
   );
 }
