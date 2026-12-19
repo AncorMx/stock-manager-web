@@ -1330,6 +1330,35 @@ export default function DashboardPage() {
                       <p className="text-xs text-zinc-500 mt-0.5 line-clamp-1">{subtitle}</p>
                     </div>
                   )}
+
+                  {/* Atajos: − vende, + da entrada. El resto de la tarjeta abre el detalle */}
+                  <div className={`grid grid-cols-2 gap-2 mt-auto ${isGrid ? 'px-3 pb-3' : 'pt-3'}`}>
+                    <button
+                      type="button"
+                      aria-label={isOutOfStock ? `Vender ${product.name} (sin stock)` : `Vender ${product.name}`}
+                      title="Vender"
+                      disabled={isOutOfStock}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenTransaction(product, 'out');
+                      }}
+                      className="h-11 rounded-xl bg-zinc-800/80 text-rose-400 text-xl font-semibold leading-none hover:bg-zinc-800 active:scale-95 transition disabled:text-zinc-600 disabled:bg-zinc-800/30"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Añadir stock de ${product.name}`}
+                      title="Añadir stock"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenTransaction(product, 'in');
+                      }}
+                      className="h-11 rounded-xl bg-zinc-800/80 text-emerald-400 text-xl font-semibold leading-none hover:bg-zinc-800 active:scale-95 transition"
+                    >
+                      +
+                    </button>
+                  </div>
                 </article>
                 </React.Fragment>
               );
