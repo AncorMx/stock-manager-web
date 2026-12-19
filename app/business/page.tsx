@@ -254,6 +254,17 @@ export default function BusinessPage() {
               <span className="shrink-0 text-xs font-medium text-zinc-400">Finanzas ›</span>
             </Link>
 
+            <Link
+              href="/business/catalogo"
+              className="mb-6 flex items-center justify-between gap-3 p-4 sm:p-5 bg-zinc-900 border border-zinc-800 rounded-2xl hover:border-zinc-700 transition"
+            >
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold">Catálogo para clientes</span>
+                <span className="block text-xs text-zinc-500 mt-0.5">Precios, productos visibles y link para compartir</span>
+              </span>
+              <span className="shrink-0 text-xs font-medium text-zinc-400">Abrir ›</span>
+            </Link>
+
             {/* Valor del inventario */}
             <h2 className="text-sm font-bold text-zinc-300 mb-3">Valor del inventario</h2>
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">

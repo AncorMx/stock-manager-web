@@ -6,12 +6,14 @@ import SelectOnFocus from "./components/SelectOnFocus";
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",
   variable: "--font-geist-sans",
+  preload: false,
   weight: "100 900",
 });
 
 const geistMono = localFont({
   src: "./fonts/GeistMonoVF.woff",
   variable: "--font-geist-mono",
+  preload: false,
   weight: "100 900",
 });
 

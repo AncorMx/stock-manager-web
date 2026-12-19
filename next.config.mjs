@@ -17,6 +17,8 @@ const nextConfig = {
   },
   images: {
     remotePatterns: [{ protocol: 'https', hostname: '*.supabase.co' }],
+    // Cada foto nueva tiene otro nombre: se puede guardar un mes sin mostrar una vieja
+    minimumCacheTTL: 2678400,
   },
 };
 
